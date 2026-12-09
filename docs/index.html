@@ -296,6 +296,7 @@ details p{margin:8px 0 0}
 
 <script src="firmware/firmware.js"></script>
 <script type="module">
+import { STUDY_SIDE, rgb565FromRGBA, albumHead } from './study_photo.js';
 const $ = id => document.getElementById(id);
 const FEATS = [
   [0, 'Тряска', 'встряхнёшь — закружится голова'],
@@ -518,9 +519,10 @@ async function studySend(line) {
   }
   throw new Error(last);
 }
-const STUDY_SIDE = 233; /* ×2 on the keychain is the 466 disc. USB lines fit 192 raw bytes; BLE stays under a 185-byte MTU. */
+/* STUDY_SIDE is 233: ×2 on the keychain is the 466 disc. USB lines fit 192 raw bytes; BLE stays under a 185-byte MTU. */
 let cancelSend = false;
 async function studyUpload(head, bytes, onProgress) {
+  bytes = new Uint8Array(bytes); /* this photo's own copy; the next item must not overwrite it */
   if (cancelSend) throw new Error('остановлено');
   $('studyState').classList.add('show');
   try { await studySend(head); }
@@ -547,7 +549,6 @@ $('studySendText').onclick = async () => {
     await studyUpload(`study T ${bytes.length}`, bytes);
   } catch (e) { $('studyState').textContent = e.message; $('studyState').classList.add('show'); }
 };
-const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 function photoBytes(img) {
   const side = STUDY_SIDE;
   const s = Math.min(img.width, img.height);
@@ -573,18 +574,7 @@ function photoBytes(img) {
   g.imageSmoothingEnabled = true;
   g.imageSmoothingQuality = 'high';
   g.drawImage(src, 0, 0, side, side);
-  const d = g.getImageData(0, 0, side, side).data;
-  const out = new Uint8Array(side * side * 2);
-  for (let y = 0, i = 0, p = 0; y < side; y++)
-    for (let x = 0; x < side; x++, i += 4, p += 2) {
-      const bias = (BAYER[(y & 3) * 4 + (x & 3)] - 7.5) / 32;
-      const rq = Math.min(31, Math.max(0, Math.round((d[i] + bias * 8) / 8)));
-      const gq = Math.min(63, Math.max(0, Math.round((d[i + 1] + bias * 4) / 4)));
-      const bq = Math.min(31, Math.max(0, Math.round((d[i + 2] + bias * 8) / 8)));
-      const v = (rq << 11) | (gq << 5) | bq;
-      out[p] = v & 255; out[p + 1] = v >> 8;
-    }
-  return out;
+  return rgb565FromRGBA(g.getImageData(0, 0, side, side).data, side);
 }
 function loadImage(src) {
   return new Promise((res, rej) => {
@@ -655,7 +645,7 @@ async function sendAlbum(from) {
     resumeAt = i;
     const img = await loadImage(list[i].url);
     const bytes = photoBytes(img);
-    await studyUpload(`study I ${STUDY_SIDE} ${STUDY_SIDE} ${i} ${i + 1} ${list.length}`, bytes, frac => {
+    await studyUpload(albumHead(i, list.length), bytes, frac => {
       const pct = Math.round(frac * 100);
       const all = Math.round((i + frac) / list.length * 100);
       $('studyState').textContent = `Фото ${i + 1} из ${list.length}, ${pct}% · всего ${all}%`;
@@ -671,13 +661,16 @@ $('studyFile').onchange = e => { addFiles(e.target.files); e.target.value = ''; 
 $('studyDrop').ondragover = e => e.preventDefault();
 $('studyDrop').ondrop = e => { e.preventDefault(); addFiles(e.dataTransfer.files); };
 $('studySendPhoto').onclick = async () => {
+  const btn = $('studySendPhoto');
+  if (btn.disabled) return; /* a second click would share the keychain's one receive buffer */
+  btn.disabled = true;
   try { await sendAlbum(resumeAt); }
   catch (e) {
     $('studyCancel').hidden = true;
     if (e.message === 'остановлено') { $('studyState').textContent = 'остановлено'; $('studyRetry').hidden = false; }
     else { $('studyState').textContent = e.message; $('studyRetry').hidden = false; }
     $('studyState').classList.add('show');
-  }
+  } finally { btn.disabled = false; }
 };
 $('studyCancel').onclick = () => { cancelSend = true; };
 $('studyRetry').onclick = () => $('studySendPhoto').click();

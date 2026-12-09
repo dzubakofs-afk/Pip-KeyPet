@@ -1,4 +1,5 @@
 #include "study_rx.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -37,6 +38,27 @@ int study_take_chunk(const char *s, uint8_t *dst, int expect, unsigned *off_out)
     if (n < 0) return -1;
     if (off_out) *off_out = (unsigned)off;
     return n;
+}
+
+int study_parse_image(const char *s, int max_edge, int *w, int *h, int *slot, int *which, int *total)
+{
+    int ww, hh, sl = 0, wh = 1, tot = 1, got;
+    if (!s || max_edge < 1) return -1;
+    while (*s == ' ' || *s == '\t') s++;
+    if (*s != 'I' && *s != 'i') return -1;
+    got = sscanf(s + 1, "%d %d %d %d %d", &ww, &hh, &sl, &wh, &tot);
+    if (got < 2 || ww < 1 || hh < 1 || ww > max_edge || hh > max_edge) return -1;
+    if (got < 3) sl = 0;
+    if (sl < 0 || sl >= STUDY_SLOTS) return -1;
+    if (got < 5) wh = 1, tot = 1;
+    if (wh < 1) wh = 1;
+    if (tot < wh) tot = wh;
+    if (w) *w = ww;
+    if (h) *h = hh;
+    if (slot) *slot = sl;
+    if (which) *which = wh;
+    if (total) *total = tot;
+    return 0;
 }
 
 size_t study_slot_off(size_t part_size, int slot)

@@ -12,6 +12,10 @@
 
 int study_take_chunk(const char *s, uint8_t *dst, int expect, unsigned *off);
 
+/* "I w h [slot] [which] [total]" — the panel's `study I` line, with or without the slot.
+   A missing slot is 0 (a 1.2.0 panel). Returns 0, or -1 when the line is not a photo header. */
+int study_parse_image(const char *s, int max_edge, int *w, int *h, int *slot, int *which, int *total);
+
 /* Slot 0 is the last STUDY_SLOT_BYTES of the partition (the single photo of 1.2.0).
    Higher slots sit further toward the start. 0 means "not a slot". */
 size_t study_slot_off(size_t part_size, int slot);

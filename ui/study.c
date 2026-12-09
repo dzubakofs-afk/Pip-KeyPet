@@ -125,16 +125,33 @@ void study_text(const char *utf8, size_t n)
     redraw();
 }
 
+/* The board fills this buffer on the debug task and draws it on the other core. A same-sized
+   alloc often returns the previous photo's address; without a write-back the other core paints that. */
+__attribute__((weak)) void study_cache_flush(const void *p, size_t n) { (void)p; (void)n; }
+void lv_image_cache_drop(const void *src);
+
 void study_image(const uint16_t *rgb565_le, int w, int h)
 {
-    wipe();
-    if (!rgb565_le || w < 1 || h < 1 || w > STUDY_IMG || h > STUDY_IMG) return;
-    /* 233×233 ×2 = 466, the whole disc. A 96×96 note from an old panel stays 192 and centred. */
+    if (!rgb565_le || w < 1 || h < 1 || w > STUDY_IMG || h > STUDY_IMG) {
+        wipe();
+        redraw();
+        return;
+    }
+    /* 233×233 ×2 = 466, the whole disc. A 96×96 note from an old panel stays 192 and centred.
+       Same size: write into the buffer the widget already shows. Rebuilding it from a swipe
+       deletes the pressed image (LVGL then waits for the finger to lift) and the next alloc
+       is the same block, so the glass kept the previous photo. */
     int W = w * 2, H = h * 2;
     lv_color_format_t cf = lv_display_get_color_format(NULL);
     bool swap = cf == LV_COLOR_FORMAT_RGB565_SWAPPED;
-    st.img = lv_draw_buf_create((uint32_t)W, (uint32_t)H, swap ? LV_COLOR_FORMAT_RGB565_SWAPPED : LV_COLOR_FORMAT_RGB565, 0);
-    if (!st.img) return;
+    lv_color_format_t want = swap ? LV_COLOR_FORMAT_RGB565_SWAPPED : LV_COLOR_FORMAT_RGB565;
+    int reuse = st.img && st.kind == 2 && (int)st.img->header.w == W && (int)st.img->header.h == H && st.img->header.cf == want;
+    if (!reuse) {
+        free(st.text), st.text = NULL;
+        if (st.img) lv_image_cache_drop(st.img), lv_draw_buf_destroy(st.img), st.img = NULL;
+        st.img = lv_draw_buf_create((uint32_t)W, (uint32_t)H, want, 0);
+        if (!st.img) { st.kind = 0; redraw(); return; }
+    }
     int stride = (int)st.img->header.stride / 2;
     uint16_t *dst = (uint16_t *)st.img->data;
     for (int y = 0; y < H; y++)
@@ -149,7 +166,10 @@ void study_image(const uint16_t *rgb565_le, int w, int h)
             dst[y * stride + x] = p;
         }
     st.kind = 2;
-    redraw();
+    study_cache_flush(st.img->data, st.img->data_size);
+    lv_image_cache_drop(st.img);
+    if (reuse && st.scr) lv_obj_invalidate(st.scr);
+    else redraw();
 }
 
 void study_caption(const char *s)

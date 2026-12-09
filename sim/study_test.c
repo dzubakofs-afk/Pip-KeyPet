@@ -116,6 +116,95 @@ int main(void)
             prev = off;
         }
     }
+    {
+        int w, h, slot, which, total;
+        CHECK(study_parse_image("I 233 233 0 1 2", 233, &w, &h, &slot, &which, &total) == 0, "header 0");
+        CHECK(w == 233 && h == 233 && slot == 0 && which == 1 && total == 2, "slot 0 fields %d %d %d", slot, which, total);
+        CHECK(study_parse_image(" I 233 233 1 2 2", 233, &w, &h, &slot, &which, &total) == 0 && slot == 1 && which == 2 && total == 2, "slot 1");
+        CHECK(study_parse_image("I 233 233", 233, &w, &h, &slot, &which, &total) == 0 && slot == 0, "old panel is slot 0");
+        CHECK(study_parse_image("I 233 233 8 1 1", 233, &w, &h, &slot, &which, &total) != 0, "slot 8 rejected");
+        /* USB 192 and BLE 108 lines must fit the firmware buffers (320 and 160, with a NUL). */
+        int expect = 233 * 233 * 2;
+        for (int raw = 108; raw <= 192; raw += 84) {
+            int limit = raw == 108 ? 159 : 319, maxl = 0;
+            for (int off = 0; off < expect; off += raw) {
+                int n = expect - off < raw ? expect - off : raw;
+                char hex[16];
+                int L = 8 + snprintf(hex, sizeof hex, "%x", off) + ((n + 2) / 3) * 4; /* "study +"<hex>" "<b64> */
+                if (L > maxl) maxl = L;
+            }
+            CHECK(maxl <= limit, "%s line %d exceeds %d", raw == 108 ? "ble" : "usb", maxl, limit);
+        }
+    }
+    {
+        /* two different photos, the wire path (USB and BLE chunk sizes), then the flash slots */
+        enum { PART = 0x17E0000, TAIL = 8 * 128 * 1024, EDGE = 233 };
+        int len = EDGE * EDGE * 2;
+        uint8_t *a = malloc((size_t)len), *b = malloc((size_t)len), *flash = calloc(1, TAIL);
+        size_t base = (size_t)PART - TAIL;
+        CHECK(a && b && flash, "album buffers");
+        for (int i = 0; i < len; i++) a[i] = (uint8_t)(i * 3 + 1), b[i] = (uint8_t)(255 - (i * 5));
+        CHECK(memcmp(a, b, (size_t)len) != 0, "patterns differ");
+        for (int pass = 0; pass < 2; pass++) {
+            int raw = pass ? 108 : 192;
+            const uint8_t *src[2] = {a, b};
+            uint8_t *gotb[2];
+            gotb[0] = calloc(1, (size_t)len + 16);
+            gotb[1] = calloc(1, (size_t)len + 16);
+            CHECK(gotb[0] && gotb[1], "rx buffers");
+            for (int slot = 0; slot < 2; slot++) {
+                int got = 0;
+                for (int off = 0; off < len; off += raw) {
+                    int n = len - off < raw ? len - off : raw;
+                    char b64[400], line[480];
+                    unsigned o = 0;
+                    int d;
+                    b64enc(src[slot] + off, n, b64);
+                    snprintf(line, sizeof line, "+%x %s", off, b64);
+                    d = study_take_chunk(line, gotb[slot], len, &o);
+                    CHECK(d == n, "album chunk slot %d", slot);
+                    if (off + d > got) got = off + d;
+                }
+                CHECK(got == len && memcmp(gotb[slot], src[slot], (size_t)len) == 0, "album %s slot %d reassembled", pass ? "ble" : "usb", slot);
+            }
+            CHECK(memcmp(gotb[0], gotb[1], (size_t)len) != 0, "reassembled payloads differ");
+            /* the same bytes study_save writes: 16-byte header + payload, padded, erased per slot */
+            for (int slot = 0; slot < 2; slot++) {
+                typedef struct { char magic[4]; uint8_t kind, pad; uint16_t w, h; uint32_t len; } hdr_t;
+                size_t n = sizeof(hdr_t) + (size_t)len, wr = (n + 15) & ~15u, erase = (wr + 4095) & ~(size_t)4095;
+                size_t off = study_slot_off(PART, slot);
+                uint8_t *blob = calloc(1, wr);
+                hdr_t *hdr;
+                CHECK(blob && off && erase <= 128 * 1024 && off >= base && off + erase <= (size_t)PART, "slot %d fits", slot);
+                if (slot) CHECK(off + erase <= study_slot_off(PART, slot - 1), "erase of slot %d reaches the next", slot);
+                hdr = (hdr_t *)blob;
+                hdr->kind = 2;
+                hdr->w = EDGE;
+                hdr->h = EDGE;
+                hdr->len = (uint32_t)len;
+                memcpy(hdr->magic, "Stu1", 4);
+                memcpy(blob + sizeof *hdr, gotb[slot], (size_t)len);
+                memset(flash + (off - base), 0xFF, erase);
+                memcpy(flash + (off - base), blob, wr);
+                free(blob);
+            }
+            for (int slot = 0; slot < 2; slot++) {
+                typedef struct { char magic[4]; uint8_t kind, pad; uint16_t w, h; uint32_t len; } hdr_t;
+                size_t off = study_slot_off(PART, slot);
+                hdr_t hdr;
+                memcpy(&hdr, flash + (off - base), sizeof hdr);
+                CHECK(!memcmp(hdr.magic, "Stu1", 4) && hdr.kind == 2 && hdr.len == (uint32_t)len, "slot %d header", slot);
+                CHECK(memcmp(flash + (off - base) + sizeof hdr, src[slot], (size_t)len) == 0, "slot %d payload", slot);
+            }
+            CHECK(memcmp(flash + (study_slot_off(PART, 0) - base) + 16, flash + (study_slot_off(PART, 1) - base) + 16, (size_t)len) != 0,
+                  "slots 0 and 1 hold different photos");
+            free(gotb[0]);
+            free(gotb[1]);
+        }
+        free(a);
+        free(b);
+        free(flash);
+    }
     puts("study_test ok");
     return 0;
 }

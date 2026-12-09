@@ -71,6 +71,15 @@ static void fake_mic(float dt)
     mic_feed(buf, n, 16000);
 }
 static double clock_jump; /* s */
+static uint16_t *album_page[2];
+static int album_n, album_shown;
+static void album_swipe(int dir)
+{
+    (void)dir;
+    album_shown ^= 1;
+    study_image(album_page[album_shown], album_n, album_n);
+    fprintf(stderr, "swiped-to %d\n", album_shown);
+}
 #define START 1791633600LL /* 2026-10-10 12:00 UTC: runs are reproducible */
 
 static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px) { (void)a; (void)px; lv_display_flush_ready(d); }
@@ -118,6 +127,56 @@ static void run_event(const char *ev)
         static const char text[] = "Привет, Мир. Абвгд абвгд ABC abc";
         shell_open("study");
         study_text(text, sizeof text - 1);
+    } else if (ev[0] == 'i' && ev[1] == '2') { /* red, then blue, then a real swipe back to red */
+        int n = STUDY_IMG; /* full disc: a 32² frame hides a stride bug on the 466 buffer */
+        uint16_t *page[2];
+        uint16_t *px = malloc((size_t)n * n * 2);
+        if (!px) return;
+        page[0] = px;
+        page[1] = malloc((size_t)n * n * 2);
+        if (!page[1]) return;
+        for (int y = 0; y < n; y++)
+            for (int x = 0; x < n; x++) {
+                page[0][y * n + x] = 0xF800;
+                page[1][y * n + x] = 0x001F;
+            }
+        shell_open("study");
+        album_page[0] = page[0];
+        album_page[1] = page[1];
+        album_n = n;
+        album_shown = 0;
+        study_on_swipe(album_swipe);
+        study_image(page[0], n, n);
+        for (int k = 0; k < 20; k++) lv_tick_inc(20), lv_timer_handler(); /* past the 200 ms fade */
+        unsigned page0 = fb[233 * S + 233];
+        ptr.x = 80;
+        ptr.y = 230;
+        ptr.down = true;
+        lv_tick_inc(30);
+        lv_timer_handler();
+        for (int step = 1; step <= 6; step++) {
+            ptr.x = 80 + step * 50;
+            lv_tick_inc(30);
+            lv_timer_handler();
+        }
+        ptr.down = false;
+        for (int k = 0; k < 8; k++) lv_tick_inc(20), lv_timer_handler();
+        unsigned page1 = fb[233 * S + 233];
+        /* back the other way: the finger has to go down again (one flick is one page) */
+        ptr.x = 380;
+        ptr.down = true;
+        lv_tick_inc(30);
+        lv_timer_handler();
+        for (int step = 1; step <= 6; step++) {
+            ptr.x = 380 - step * 50;
+            lv_tick_inc(30);
+            lv_timer_handler();
+        }
+        ptr.down = false;
+        for (int k = 0; k < 8; k++) lv_tick_inc(20), lv_timer_handler();
+        fprintf(stderr, "album-px %04x %04x %04x\n", page0, page1, fb[233 * S + 233]);
+        free(page[0]);
+        free(page[1]);
     } else if (ev[0] == 'i') { /* one scene at STUDY_IMG: sky, sun, hills, a gridded window */
         int n = STUDY_IMG;
         uint16_t *px = malloc((size_t)n * n * 2);

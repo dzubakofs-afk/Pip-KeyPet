@@ -1,8 +1,9 @@
 /* Panel shell. index.html is network-first so a new page arrives; firmware files are never stored. */
-const SHELL = 'pip-shell-v2';
+const SHELL = 'pip-shell-v3';
 const SHARE = 'pip-share';
 const SHELL_URLS = [
   './index.html',
+  './study_photo.js',
   './manifest.webmanifest',
   './icon-192.png',
   './icon-512.png',

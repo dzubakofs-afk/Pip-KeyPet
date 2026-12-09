@@ -15,6 +15,7 @@
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "esp_partition.h"
+#include "esp_cache.h"
 #include "esp_timer.h"
 #include "nvs.h"
 #include "freertos/FreeRTOS.h"
@@ -104,6 +105,13 @@ _Static_assert(sizeof(study_hdr_t) == 16, "study header");
 #define STUDY_NVS_MAX (sizeof(study_hdr_t) + 96u * 96u * 2u) /* text, or a 96² photo an older build left here */
 
 static int study_nvs_text(char *dst, int cap);
+
+/* study.c fills the photo on whichever task called it. LVGL draws on core 0. Write the
+   PSRAM lines back before that, or the glass keeps the previous photo at the same address. */
+void study_cache_flush(const void *p, size_t n)
+{
+    if (p && n) esp_cache_msync((void *)p, n, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+}
 static struct { uint8_t *buf; int expect, got, kind, w, h, slot, which, total, pct; } rx;
 static int view_slot = -1, view_text;
 
@@ -427,21 +435,15 @@ static void study_rx(char *s) /* "study ..." already stripped to the rest; answe
     }
     if (*s == 'T' || *s == 'I') {
         rx_drop();
-        int len = 0, w = 0, h = 0, slot = 0, which = 1, total = 1, gotf;
+        int len = 0, w = 0, h = 0, slot = 0, which = 1, total = 1;
         if (*s == 'T') {
             len = atoi(s + 1);
             if (len < 0 || len > STUDY_TEXT_MAX) { put("@U bad\n"); return; }
             rx.kind = 1, rx.expect = len;
-        } else if ((gotf = sscanf(s + 1, "%d %d %d %d %d", &w, &h, &slot, &which, &total)) < 2 ||
-                   w < 1 || h < 1 || w > STUDY_IMG || h > STUDY_IMG) {
+        } else if (study_parse_image(s, STUDY_IMG, &w, &h, &slot, &which, &total)) {
             put("@U bad\n");
             return;
         } else {
-            if (gotf < 3) slot = 0;
-            if (slot < 0 || slot >= STUDY_SLOTS) { put("@U bad\n"); return; }
-            if (gotf < 5) which = 1, total = 1;
-            if (which < 1) which = 1;
-            if (total < which) total = which;
             rx.kind = 2, rx.w = w, rx.h = h, rx.expect = w * h * 2;
             rx.slot = slot, rx.which = which, rx.total = total, rx.pct = -1;
         }
