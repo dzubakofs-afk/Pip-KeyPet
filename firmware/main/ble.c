@@ -27,6 +27,9 @@
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
 #include "phone.h"
+#include "study.h"
+#include "study_rx.h"
+#include "esp_heap_caps.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
 #include "shell.h"
@@ -688,10 +691,28 @@ static void gb_apply(const char *json)
         json_int(json, "id", &id);
         gbnote.id = (uint32_t)id;
         json_str(json_key(json, "src"), gbnote.app, sizeof gbnote.app);
-        json_str(json_key(json, "title"), gbnote.title, sizeof gbnote.title);
-        if (!gbnote.title[0]) json_str(json_key(json, "subject"), gbnote.title, sizeof gbnote.title);
-        json_str(json_key(json, "body"), gbnote.text, sizeof gbnote.text);
-        ui(ui_gb_note, NULL);
+        {
+            /* Title is at most 80 Java chars, the body 400 (Gadgetbridge cropToLength). Cyrillic arrives as \uXXXX. */
+            char title[320];
+            char *body = heap_caps_malloc(1600, MALLOC_CAP_SPIRAM);
+            char *note = heap_caps_malloc(STUDY_TEXT_MAX + 1, MALLOC_CAP_SPIRAM);
+            int append = 0, n = -1;
+            title[0] = 0;
+            json_str(json_key(json, "title"), title, sizeof title);
+            if (!title[0]) json_str(json_key(json, "subject"), title, sizeof title);
+            if (body) json_str(json_key(json, "body"), body, 1600);
+            if (note) n = study_from_notify(title, body ? body : "", note, STUDY_TEXT_MAX + 1, &append);
+            free(body);
+            if (n >= 0 && note) {
+                note[n] = 0;
+                study_note_post(note, append, gbnote.id); /* NVS and the screen run on the debug task */
+            } else {
+                free(note);
+                snprintf(gbnote.title, sizeof gbnote.title, "%s", title);
+                json_str(json_key(json, "body"), gbnote.text, sizeof gbnote.text);
+                ui(ui_gb_note, NULL);
+            }
+        }
     } else if (!strcmp(kind, "notify-") && !b.ns) {
         int id = 0;
         json_int(json, "id", &id);
@@ -734,18 +755,27 @@ static void gb_line(char *s)
     }
 }
 
-static char gb_buf[800];
-static int gb_len;
+/* Gadgetbridge (BangleJSDeviceSupport.onNotification) crops the title to 80 Java characters and the
+   body to 400, then encodes anything above Latin-1 as \uXXXX. A full notify is therefore about 4 KB
+   on the wire (400×6 for the body, plus title, subject and sender). The decoded note is at most those
+   400 + 80 characters, and we keep at most STUDY_TEXT_MAX of them. The "text as bitmap" preference can
+   replace a word with an image and blow past this; that line is dropped. Default installs send text. */
+#define GB_LINE_MAX 4608
+static char *gb_buf;
+static int gb_len, gb_skip;
 
 static void gb_feed(const uint8_t *d, int n)
 {
+    if (!gb_buf && !(gb_buf = heap_caps_malloc(GB_LINE_MAX, MALLOC_CAP_SPIRAM))) return;
     for (int i = 0; i < n; i++) {
         if (d[i] == '\n') {
-            gb_buf[gb_len] = 0;
-            gb_line(gb_buf);
+            if (!gb_skip) { gb_buf[gb_len] = 0; gb_line(gb_buf); }
             gb_len = 0;
-        } else if (gb_len < (int)sizeof gb_buf - 1) gb_buf[gb_len++] = (char)d[i];
-        else gb_len = 0; /* a line that does not fit is not a message we handle */
+            gb_skip = 0;
+        } else if (gb_skip) {
+            continue;
+        } else if (gb_len < GB_LINE_MAX - 1) gb_buf[gb_len++] = (char)d[i];
+        else gb_skip = 1;
     }
 }
 

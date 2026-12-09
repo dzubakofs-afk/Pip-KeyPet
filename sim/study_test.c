@@ -31,21 +31,21 @@ static void b64enc(const uint8_t *in, int n, char *out)
     out[o] = 0;
 }
 
-/* spaced: the old panel put a space after '+'. The chunk is what follows "study ". */
-static void upload(const uint8_t *data, int len, int spaced, const char *what)
+/* spaced: the old panel put a space after '+'. chunk is the raw size (48, or 192 on USB / 108 on BLE). */
+static void upload(const uint8_t *data, int len, int spaced, int chunk, const char *what)
 {
     uint8_t *buf = calloc(1, (size_t)len + 16);
     int got = 0;
     CHECK(buf, "%s: no memory", what);
-    for (int off = 0; off < len; off += 48) {
-        int n = len - off < 48 ? len - off : 48;
-        char b64[80], line[160];
+    for (int off = 0; off < len; off += chunk) {
+        int n = len - off < chunk ? len - off : chunk;
+        char b64[400], line[480];
         unsigned o = 0;
         int d;
         b64enc(data + off, n, b64);
         snprintf(line, sizeof line, spaced ? "+ %x %s\r" : "+%x %s\r", off, b64);
         d = study_take_chunk(line, buf, len, &o);
-        CHECK(d == n && (int)o == off, "%s %s off %d: decoded %d (wanted %d)", what, spaced ? "spaced" : "tight", off, d, n);
+        CHECK(d == n && (int)o == off, "%s %s chunk %d off %d: decoded %d (wanted %d)", what, spaced ? "spaced" : "tight", chunk, off, d, n);
         if (off + d > got) got = off + d;
     }
     CHECK(got == len && memcmp(buf, data, (size_t)len) == 0, "%s %s: payload differs", what, spaced ? "spaced" : "tight");
@@ -54,15 +54,15 @@ static void upload(const uint8_t *data, int len, int spaced, const char *what)
 
 static void both(const uint8_t *data, int len, const char *what)
 {
-    upload(data, len, 0, what);
-    upload(data, len, 1, what);
+    upload(data, len, 0, 48, what);
+    upload(data, len, 1, 48, what);
 }
 
 int main(void)
 {
     /* Привет */
     static const uint8_t hi[] = {0xD0, 0x9F, 0xD1, 0x80, 0xD0, 0xB8, 0xD0, 0xB2, 0xD0, 0xB5, 0xD1, 0x82};
-    uint8_t *buf = malloc(96 * 96 * 2);
+    uint8_t *buf = malloc(233 * 233 * 2);
     int lens[] = {1, 47, 48, 49, 100, 3000};
     CHECK(buf, "photo buffer");
     both(hi, (int)sizeof hi, "привет");
@@ -77,7 +77,33 @@ int main(void)
         buf[i * 2 + 1] = (uint8_t)(i * 5 + 1);
     }
     both(buf, 96 * 96 * 2, "96x96");
+    for (int i = 0; i < 233 * 233; i++) {
+        int x = i % 233, y = i / 233;
+        int r = (30 + y / 2) & 255, g = (80 + x / 3) & 255, b = (40 + ((x * y) >> 8)) & 255;
+        if ((x - 170) * (x - 170) + (y - 60) * (y - 60) < 500) r = 240, g = 200, b = 40;
+        buf[i * 2] = (uint8_t)(((r >> 3) << 3) | (g >> 5));
+        buf[i * 2 + 1] = (uint8_t)(((g & 28) << 3) | (b >> 3));
+    }
+    upload(buf, 233 * 233 * 2, 0, 192, "233 usb");
+    upload(buf, 233 * 233 * 2, 1, 192, "233 usb spaced");
+    upload(buf, 233 * 233 * 2, 0, 108, "233 ble");
     free(buf);
+    {
+        char dst[64];
+        int add = 0, n;
+        n = study_from_notify("Учёба: привет", "мир", dst, sizeof dst, &add);
+        CHECK(n == (int)strlen("привет\nмир") && !add && !strcmp(dst, "привет\nмир"), "title tag join: '%s' add %d", dst, add);
+        n = study_from_notify("  STUDY:  Hello ", "", dst, sizeof dst, &add);
+        CHECK(n == 5 && !add && !strcmp(dst, "Hello"), "study case: '%s'", dst);
+        n = study_from_notify("Почта", "  учеба: тест  ", dst, sizeof dst, &add);
+        CHECK(n == (int)strlen("тест") && !add && !strcmp(dst, "тест"), "body tag: '%s'", dst);
+        n = study_from_notify("учёба+:", "ещё строка", dst, sizeof dst, &add);
+        CHECK(add == 1 && !strcmp(dst, "ещё строка"), "append: '%s' add %d", dst, add);
+        n = study_from_notify("Учеба: список", NULL, dst, sizeof dst, &add);
+        CHECK(!add && !strcmp(dst, "список"), "ye: '%s'", dst);
+        n = study_from_notify("Telegram", "обычное", dst, sizeof dst, &add);
+        CHECK(n < 0, "not a study note (%d)", n);
+    }
     puts("study_test ok");
     return 0;
 }

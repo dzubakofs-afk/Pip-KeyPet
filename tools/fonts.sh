@@ -31,3 +31,5 @@ text font_diag_28 28 ibm-plex-mono 600
 digits font_diag_96 96 ibm-plex-mono 600
 caps font_diag_56 56 ibm-plex-mono 600
 title font_diag_40 40 ibm-plex-mono 600
+# «Учёба» only: a proportional reading face, so capitals and lowercase stay different. No icons.
+conv --size 24 --font $F/onest-latin-500.woff -r $LATIN --font $F/onest-cyrillic-500.woff -r 0x400-0x45F,0x2116 --lv-font-name font_study_24 -o ui/fonts/font_study_24.c

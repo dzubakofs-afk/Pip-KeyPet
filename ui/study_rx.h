@@ -8,3 +8,11 @@
 /* s points at '+'. Writes at dst + offset. expect is the whole payload.
    Returns the decoded length, or -1. */
 int study_take_chunk(const char *s, uint8_t *dst, int expect, unsigned *off);
+
+/* A Gadgetbridge notification that starts with Учёба:/Учеба:/Study: (any case, spaces trimmed).
+   The '+' form (Учёба+:) sets *append. Title rest and body are joined with a newline.
+   Returns the note length, or -1 when this notification is not a study note. */
+int study_from_notify(const char *title, const char *body, char *dst, int cap, int *append);
+
+/* Firmware only: take the buffer and save it on the debug task. The simulator does not link this. */
+void study_note_post(char *text, int append, uint32_t id);

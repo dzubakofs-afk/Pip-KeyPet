@@ -95,11 +95,13 @@ void debug_line(char *line)
     if (ble_lines) xQueueSend(ble_lines, l, 0);
 }
 
-/* ---------- «Учёба»: kept in NVS, not in the storage partition ----------
-   storage is typed spiffs (faces and sounds, once something mounts it) and already holds the mood ring
-   and the battery log at the front. Erasing it from this task also stalled the only loop that prints @S. */
+/* ---------- «Учёба» ----------
+   Text stays in NVS (a few KB). A photo never does: the 24 KB NVS is for bonds and settings.
+   The photo sits in the last 128 KB of storage, past the mood ring and the battery log (they end near 80 KB). */
 typedef struct { char magic[4]; uint8_t kind; uint8_t pad; uint16_t w, h; uint32_t len; } study_hdr_t;
 _Static_assert(sizeof(study_hdr_t) == 16, "study header");
+#define STUDY_PHOTO_MAX (128 * 1024)
+#define STUDY_NVS_MAX (sizeof(study_hdr_t) + 96u * 96u * 2u) /* text, or a 96² photo an older build left here */
 
 static struct { uint8_t *buf; int expect, got, kind, w, h; } rx;
 
@@ -119,57 +121,84 @@ static void study_show(const uint8_t *b, const study_hdr_t *hdr)
     ui_unlock();
 }
 
-static void study_erase(void)
+static const esp_partition_t *study_part(void)
+{
+    return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "storage");
+}
+
+static size_t study_photo_at(const esp_partition_t *p)
+{
+    size_t off;
+    if (!p || p->size < STUDY_PHOTO_MAX + 128 * 1024) return 0;
+    off = (p->size - STUDY_PHOTO_MAX) & ~(size_t)4095;
+    return off >= 128 * 1024 ? off : 0;
+}
+
+static void study_nvs_drop(void)
 {
     nvs_handle_t h;
-    const esp_partition_t *p;
-    size_t off;
-    if (nvs_open("keypet", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_erase_key(h, "study");
-        nvs_commit(h);
-        nvs_close(h);
-    }
-    p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "storage");
-    off = p ? (p->size - 24 * 1024) & ~(size_t)4095 : 0;
-    if (p && off >= 128 * 1024) esp_partition_erase_range(p, off, 4096); /* drop the photo header, leave the logs */
+    if (nvs_open("keypet", NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_erase_key(h, "study");
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+static void study_photo_drop(void)
+{
+    const esp_partition_t *p = study_part();
+    size_t off = study_photo_at(p);
+    if (off) esp_partition_erase_range(p, off, 4096); /* the header; the logs are at the front */
+}
+
+static void study_erase(void)
+{
+    study_nvs_drop();
+    study_photo_drop();
 }
 
 static bool study_save(int kind, const uint8_t *data, int len, int w, int h)
 {
     size_t n = sizeof(study_hdr_t) + (size_t)len, wr = (n + 15) & ~15u;
     uint8_t *blob = calloc(1, wr);
-    nvs_handle_t nv;
-    esp_err_t e;
+    study_hdr_t *hdr;
     if (!blob) return false;
-    study_hdr_t *hdr = (study_hdr_t *)blob;
+    hdr = (study_hdr_t *)blob;
     *hdr = (study_hdr_t){.kind = (uint8_t)kind, .w = (uint16_t)w, .h = (uint16_t)h, .len = (uint32_t)len};
     memcpy(hdr->magic, "Stu1", 4);
     if (len) memcpy(blob + sizeof *hdr, data, (size_t)len);
-    e = nvs_open("keypet", NVS_READWRITE, &nv);
-    if (e == ESP_OK) {
-        e = nvs_set_blob(nv, "study", blob, n);
-        if (e == ESP_OK) e = nvs_commit(nv);
-        nvs_close(nv);
-    }
-    /* a photo does not fit next to the bonds: the last 24 KB of storage, past the logs (they end near 80 KB) */
-    if (e != ESP_OK) {
-        const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "storage");
-        size_t off = p ? (p->size - 24 * 1024) & ~(size_t)4095 : 0;
-        if (p && wr <= 24 * 1024 && off >= 128 * 1024 && esp_partition_erase_range(p, off, 24 * 1024) == ESP_OK &&
+    if (kind == 2) {
+        const esp_partition_t *p = study_part();
+        size_t off = study_photo_at(p), erase = (wr + 4095) & ~(size_t)4095;
+        bool ok = false;
+        study_nvs_drop(); /* an old text in NVS would hide the photo */
+        if (p && off && erase <= STUDY_PHOTO_MAX &&
+            esp_partition_erase_range(p, off, erase) == ESP_OK &&
             esp_partition_write(p, off, blob, wr) == ESP_OK)
-            e = ESP_OK;
+            ok = true;
+        free(blob);
+        return ok;
     }
-    free(blob);
-    return e == ESP_OK;
+    {
+        nvs_handle_t nv;
+        esp_err_t e = nvs_open("keypet", NVS_READWRITE, &nv);
+        if (e == ESP_OK) {
+            e = nvs_set_blob(nv, "study", blob, n);
+            if (e == ESP_OK) e = nvs_commit(nv);
+            nvs_close(nv);
+        }
+        free(blob);
+        if (e == ESP_OK) study_photo_drop();
+        return e == ESP_OK;
+    }
 }
 
 static void study_load_tail(void)
 {
-    const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "storage");
+    const esp_partition_t *p = study_part();
     study_hdr_t hdr;
-    size_t off = p ? (p->size - 24 * 1024) & ~(size_t)4095 : 0;
+    size_t off = study_photo_at(p);
     uint8_t *blob;
-    if (!p || off < 128 * 1024 || esp_partition_read(p, off, &hdr, sizeof hdr) != ESP_OK || !study_blob_ok(&hdr)) return;
+    if (!off || esp_partition_read(p, off, &hdr, sizeof hdr) != ESP_OK || !study_blob_ok(&hdr)) return;
     blob = malloc(hdr.len + 1);
     if (!blob || esp_partition_read(p, off + sizeof hdr, blob, hdr.len) != ESP_OK) { free(blob); return; }
     blob[hdr.len] = 0;
@@ -184,7 +213,7 @@ static void study_load(void)
     size_t n = 0;
     uint8_t *blob;
     if (nvs_open("keypet", NVS_READONLY, &h) != ESP_OK) { study_load_tail(); return; }
-    if (nvs_get_blob(h, "study", NULL, &n) != ESP_OK || n < sizeof hdr || n > sizeof hdr + STUDY_IMG * STUDY_IMG * 2) {
+    if (nvs_get_blob(h, "study", NULL, &n) != ESP_OK || n < sizeof hdr || n > STUDY_NVS_MAX) {
         nvs_close(h);
         study_load_tail();
         return;
@@ -201,6 +230,75 @@ static void study_load(void)
     }
     free(blob);
     study_load_tail();
+}
+
+static int study_nvs_text(char *dst, int cap)
+{
+    nvs_handle_t h;
+    size_t n = 0;
+    uint8_t *blob;
+    study_hdr_t hdr;
+    int len = 0;
+    dst[0] = 0;
+    if (cap < 2 || nvs_open("keypet", NVS_READONLY, &h) != ESP_OK) return 0;
+    if (nvs_get_blob(h, "study", NULL, &n) != ESP_OK || n < sizeof hdr || n > STUDY_NVS_MAX) {
+        nvs_close(h);
+        return 0;
+    }
+    blob = malloc(n);
+    if (!blob || nvs_get_blob(h, "study", blob, &n) != ESP_OK) { free(blob); nvs_close(h); return 0; }
+    nvs_close(h);
+    memcpy(&hdr, blob, sizeof hdr);
+    if (study_blob_ok(&hdr) && hdr.kind == 1 && sizeof hdr + hdr.len <= n) {
+        len = (int)hdr.len < cap - 1 ? (int)hdr.len : cap - 1;
+        memcpy(dst, blob + sizeof hdr, (size_t)len);
+        dst[len] = 0;
+    }
+    free(blob);
+    return len;
+}
+
+typedef struct { char *text; int append; uint32_t id; } study_job_t;
+static QueueHandle_t study_q;
+
+/* Called from the NimBLE host. The buffer is adopted; NVS and LVGL happen on the debug task. */
+void study_note_post(char *text, int append, uint32_t id)
+{
+    study_job_t job = {.text = text, .append = append, .id = id};
+    if (!study_q) study_q = xQueueCreate(2, sizeof job);
+    if (!study_q || xQueueSend(study_q, &job, 0) != pdTRUE) free(text);
+}
+
+static void study_job_run(study_job_t *job)
+{
+    char *buf = malloc(STUDY_TEXT_MAX + 1);
+    int n = job->text ? (int)strlen(job->text) : 0;
+    int len, old = 0;
+    time_t now;
+    struct tm tm;
+    if (!buf) { free(job->text); return; }
+    if (n > STUDY_TEXT_MAX) n = STUDY_TEXT_MAX;
+    if (job->append) {
+        old = study_nvs_text(buf, STUDY_TEXT_MAX + 1);
+        if (old && n && old < STUDY_TEXT_MAX - 1) buf[old++] = '\n';
+        if (old > STUDY_TEXT_MAX) old = STUDY_TEXT_MAX;
+        if (n > STUDY_TEXT_MAX - old) n = STUDY_TEXT_MAX - old;
+        if (n > 0) memcpy(buf + old, job->text, (size_t)n);
+        len = old + n;
+    } else {
+        if (n) memcpy(buf, job->text, (size_t)n);
+        len = n;
+    }
+    buf[len] = 0;
+    free(job->text);
+    study_save(1, (const uint8_t *)buf, len, 0, 0);
+    now = time(NULL);
+    localtime_r(&now, &tm);
+    ui_lock();
+    study_text(buf, (size_t)len);
+    phone_note(job->id, "Учёба", "Учёба обновлена", "", tm.tm_hour, tm.tm_min, false);
+    ui_unlock();
+    free(buf);
 }
 
 static void rx_drop(void) { free(rx.buf); rx = (typeof(rx)){0}; }
@@ -491,7 +589,9 @@ static void debug_task(void *arg)
             else len = (int)sizeof line; /* overflow: skip the rest of the line */
         }
         char bl[160];
+        study_job_t job;
         while (xQueueReceive(ble_lines, bl, 0)) command(bl);
+        while (study_q && xQueueReceive(study_q, &job, 0) == pdTRUE) study_job_run(&job);
         int64_t now = esp_timer_get_time();
         if (now >= next_status) next_status = now + 1000000, status();
         if (now >= next_hist && time(NULL) > 1735689600) { next_hist = now + 60000000; ui_lock(), hist_add(), ui_unlock(); }

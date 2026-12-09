@@ -4,6 +4,34 @@
 #include <string.h>
 
 #define SCR 466
+LV_FONT_DECLARE(font_study_24) /* Onest 24, every theme: capitals and lowercase stay different */
+
+/* the theme helper upper-cases labels; the note is written as the phone sent it */
+static lv_obj_t *reading(lv_obj_t *parent, const char *text, uint32_t color)
+{
+    lv_obj_t *l = lv_label_create(parent);
+    lv_obj_set_style_text_font(l, &font_study_24, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(l, text);
+    return l;
+}
+
+static uint16_t mix2(uint16_t a, uint16_t b)
+{
+    int ar = a >> 11, ag = (a >> 5) & 63, ab = a & 31;
+    int br = b >> 11, bg = (b >> 5) & 63, bb = b & 31;
+    return (uint16_t)((((ar + br) >> 1) << 11) | (((ag + bg) >> 1) << 5) | ((ab + bb) >> 1));
+}
+
+static uint16_t mix4(uint16_t a, uint16_t b, uint16_t c, uint16_t d)
+{
+    int ar = a >> 11, ag = (a >> 5) & 63, ab = a & 31;
+    int br = b >> 11, bg = (b >> 5) & 63, bb = b & 31;
+    int cr = c >> 11, cg = (c >> 5) & 63, cb = c & 31;
+    int dr = d >> 11, dg = (d >> 5) & 63, db = d & 31;
+    return (uint16_t)((((ar + br + cr + dr) >> 2) << 11) | (((ag + bg + cg + dg) >> 2) << 5) | ((ab + bb + cb + db) >> 2));
+}
 
 static struct {
     int kind; /* 0 nothing, 1 text, 2 photo */
@@ -21,28 +49,29 @@ static void wipe(void)
 
 static void paint(lv_obj_t *scr)
 {
-    th_header(scr, "учёба", 40);
     if (st.kind == 2 && st.img) {
         lv_obj_t *im = lv_image_create(scr);
         lv_image_set_src(im, st.img);
         lv_obj_center(im);
+        th_header(scr, "учёба", 40); /* on top of a full-disc photo */
         return;
     }
+    th_header(scr, "учёба", 40);
     if (st.kind == 1 && st.text && st.text[0]) {
+        /* 280 px stays inside the round glass from the title down to where the column ends */
         lv_obj_t *box = lv_obj_create(scr);
         lv_obj_remove_style_all(box);
-        lv_obj_set_size(box, 400, 330);
-        lv_obj_align(box, LV_ALIGN_TOP_MID, 0, 88);
+        lv_obj_set_size(box, 300, 300);
+        lv_obj_align(box, LV_ALIGN_TOP_MID, 0, 96);
         lv_obj_add_flag(box, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_scroll_dir(box, LV_DIR_VER);
         lv_obj_set_scrollbar_mode(box, LV_SCROLLBAR_MODE_AUTO);
-        lv_obj_t *lab = th_text(box, th->small, th->text, st.text);
-        lv_obj_set_width(lab, 380);
+        lv_obj_t *lab = reading(box, st.text, th->text);
+        lv_obj_set_width(lab, 280);
         lv_label_set_long_mode(lab, LV_LABEL_LONG_WRAP);
         return;
     }
-    lv_obj_t *l = th_text(scr, th->small, th->dim, "Пришлите текст или фото\nиз панели на телефоне");
-    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_t *l = reading(scr, "Пришлите текст или фото\nиз панели на телефоне", th->dim);
     lv_obj_align(l, LV_ALIGN_CENTER, 0, 10);
 }
 
@@ -75,7 +104,7 @@ void study_image(const uint16_t *rgb565_le, int w, int h)
 {
     wipe();
     if (!rgb565_le || w < 1 || h < 1 || w > STUDY_IMG || h > STUDY_IMG) return;
-    /* two screen pixels per photo pixel, so a 96 px picture reads on the 466 disc without a live scale */
+    /* 233×233 ×2 = 466, the whole disc. A 96×96 note from an old panel stays 192 and centred. */
     int W = w * 2, H = h * 2;
     lv_color_format_t cf = lv_display_get_color_format(NULL);
     bool swap = cf == LV_COLOR_FORMAT_RGB565_SWAPPED;
@@ -85,7 +114,12 @@ void study_image(const uint16_t *rgb565_le, int w, int h)
     uint16_t *dst = (uint16_t *)st.img->data;
     for (int y = 0; y < H; y++)
         for (int x = 0; x < W; x++) {
-            uint16_t p = rgb565_le[(y / 2) * w + x / 2];
+            int sx = x >> 1, sy = y >> 1;
+            uint16_t a = rgb565_le[sy * w + sx];
+            uint16_t b = rgb565_le[sy * w + (sx + 1 < w ? sx + 1 : sx)];
+            uint16_t c = rgb565_le[(sy + 1 < h ? sy + 1 : sy) * w + sx];
+            uint16_t d = rgb565_le[(sy + 1 < h ? sy + 1 : sy) * w + (sx + 1 < w ? sx + 1 : sx)];
+            uint16_t p = (x & 1) ? ((y & 1) ? mix4(a, b, c, d) : mix2(a, b)) : ((y & 1) ? mix2(a, c) : a);
             if (swap) p = (uint16_t)((p >> 8) | (p << 8));
             dst[y * stride + x] = p;
         }

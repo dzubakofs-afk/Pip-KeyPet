@@ -23,6 +23,7 @@
                  g<gx>,<gy>,<gz> gyroscope, deg/s, device axes, held until changed
                  Z              "Обновление" on top: the panel is about to flash
                  E<0|1>         energy saving off/on
+                 q / i          «Учёба»: the case sample, or a photo that fills STUDY_IMG
    .png saves the last frame. Prints pip's status at the end. --wav out.wav also records Pip's voice (16 kHz mono). */
 #include "fakephone.h"
 #include "mic.h"
@@ -30,6 +31,7 @@
 #include "pet.h"
 #include "pip.h"
 #include "shell.h"
+#include "study.h"
 #include "theme.h"
 #include "voice.h"
 #include <math.h>
@@ -112,7 +114,35 @@ static void run_event(const char *ev)
     else if (ev[0] == 'A') pip_auto(true);
     else if (ev[0] == 'U') pip_wake_up();
     else if (ev[0] == 'D') pip_dev(atoi(ev + 1) != 0); /* D1: developer mode on */
-    else if (ev[0] == 'o') shell_open(ev + 1);
+    else if (ev[0] == 'q') { /* the reading sample, original case, so a font change is visible */
+        static const char text[] = "Привет, Мир. Абвгд абвгд ABC abc";
+        shell_open("study");
+        study_text(text, sizeof text - 1);
+    } else if (ev[0] == 'i') { /* one scene at STUDY_IMG: sky, sun, hills, a gridded window */
+        int n = STUDY_IMG;
+        uint16_t *px = malloc((size_t)n * n * 2);
+        if (!px) return;
+        for (int y = 0; y < n; y++)
+            for (int x = 0; x < n; x++) {
+                float u = x / (float)(n - 1), v = y / (float)(n - 1);
+                int r = (int)(30 + 70 * (1 - v)), g = (int)(110 + 90 * (1 - v)), b = (int)(190 + 50 * (1 - v));
+                float dx = u - 0.74f, dy = v - 0.26f;
+                if (dx * dx + dy * dy < 0.01f) r = 245, g = 200, b = 60;
+                if (v > 0.62f + 0.05f * sinf(u * 14)) r = 36 + (int)(40 * u), g = 120, b = 48;
+                if (u > 0.12f && u < 0.40f && v > 0.46f && v < 0.80f) {
+                    int gx = (int)((u - 0.12f) * n) % 7 < 1, gy = (int)((v - 0.46f) * n) % 7 < 1;
+                    r = 80, g = 42, b = 36;
+                    if (!gx && !gy) r = 240, g = 214, b = 130;
+                }
+                r = r < 0 ? 0 : r > 255 ? 255 : r;
+                g = g < 0 ? 0 : g > 255 ? 255 : g;
+                b = b < 0 ? 0 : b > 255 ? 255 : b;
+                px[y * n + x] = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+            }
+        shell_open("study");
+        study_image(px, n, n);
+        free(px);
+    } else if (ev[0] == 'o') shell_open(ev + 1);
     else if (ev[0] == 'B') { /* pressed, and let go now or after B<s> seconds */
         shell_button(PIP_BTN_BOOT);
         if ((boot_hold = (float)atof(ev + 1)) <= 0) shell_button_up(PIP_BTN_BOOT);
