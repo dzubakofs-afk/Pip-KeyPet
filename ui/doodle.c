@@ -183,6 +183,10 @@ static float glyph(int icon, float x, float y)
         for (int i = 0; i < 5; i++) d = fminf(d, segment(x, y, p[i][0] * 1.1f, p[i][1] * 1.1f, p[i + 1][0] * 1.1f, p[i + 1][1] * 1.1f, 4.5f));
         return d;
     }
+    case ICON_STUDY: { /* an open book */
+        float page = fminf(box(x + 18, y, 16, 26, 3), box(x - 18, y, 16, 26, 3));
+        return fminf(page, box(x, y, 2.2f, 28, 1));
+    }
     case ICON_NOISE: { /* a sound wave as five level bars */
         static const float hs[5] = {10, 22, 34, 24, 14};
         float d = 1e9f;

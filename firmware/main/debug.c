@@ -7,7 +7,7 @@
      @T {json}          the urges [need, line, mood, other face]
    why = [kind, which, value]: the branch of the tree that picked the mood (ui/pet.h pet_mood_why).
    Commands in: mood <i> | auto | react <i> <s> | need <0-4> <v> | day <v> | annoy <v> | urge <i> <line>
-                pool <great> <good> <meh> | set <knob> <v> | feat <f> <0|1> | eco <0|1> | bat [clear] | demo <s> [i ...] | hist | names | tune
+                pool <great> <good> <meh> | set <knob> <v> | feat <f> <0|1> | eco <0|1> | os <0|iphone|1|android> | bat [clear] | demo <s> [i ...] | hist | names | tune
                 open <app> | home | btn <0|1> | meet | feed | play | sleep | wake | rare [mood] | game <0 won|1 lost|2 record> */
 #include "board.h"
 #include "esp_pm.h"
@@ -24,6 +24,7 @@
 #include "pip.h"
 #include "profile.h"
 #include "phone.h"
+#include "study.h"
 #include "shell.h"
 #include "theme.h"
 #include "shell.h"
@@ -90,6 +91,128 @@ void debug_line(char *line)
     char l[160];
     snprintf(l, sizeof l, "%s", line);
     if (ble_lines) xQueueSend(ble_lines, l, 0);
+}
+
+/* ---------- «Учёба»: a text or a 96×96 photo, in the storage partition past the battery log ---------- */
+#define STUDY_AT (96 * 1024)
+typedef struct { char magic[4]; uint8_t kind; uint8_t pad; uint16_t w, h; uint32_t len; } study_hdr_t;
+_Static_assert(sizeof(study_hdr_t) == 16, "study header");
+
+static struct { uint8_t *buf; int expect, got, kind, w, h; } rx;
+
+static int b64dec(const char *s, uint8_t *out, int cap)
+{
+    int n = 0, val = 0, bits = 0;
+    for (; *s; s++) {
+        int v = *s >= 'A' && *s <= 'Z' ? *s - 'A' : *s >= 'a' && *s <= 'z' ? *s - 'a' + 26
+                : *s >= '0' && *s <= '9' ? *s - '0' + 52 : *s == '+' ? 62 : *s == '/' ? 63 : -1;
+        if (v < 0) continue;
+        val = (val << 6) | v, bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            if (n >= cap) return -1;
+            out[n++] = (uint8_t)((val >> bits) & 255);
+        }
+    }
+    return n;
+}
+
+static const esp_partition_t *study_part(void)
+{
+    return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "storage");
+}
+
+static void study_erase(void)
+{
+    const esp_partition_t *p = study_part();
+    if (p && STUDY_AT + 4096 <= p->size) esp_partition_erase_range(p, STUDY_AT, 4096);
+}
+
+static bool study_save(int kind, const uint8_t *data, int len, int w, int h)
+{
+    const esp_partition_t *p = study_part();
+    if (!p) return false;
+    study_hdr_t hdr = {.kind = (uint8_t)kind, .w = (uint16_t)w, .h = (uint16_t)h, .len = (uint32_t)len};
+    memcpy(hdr.magic, "Stu1", 4);
+    int total = (int)sizeof hdr + ((len + 15) & ~15), erase = (total + 4095) & ~4095;
+    if (STUDY_AT + erase > p->size) return false;
+    if (esp_partition_erase_range(p, STUDY_AT, erase) != ESP_OK) return false;
+    if (esp_partition_write(p, STUDY_AT, &hdr, sizeof hdr) != ESP_OK) return false;
+    int wr = (len + 15) & ~15; /* flash writes are happier on 16-byte lengths; the buffer has the slack */
+    return !len || esp_partition_write(p, STUDY_AT + sizeof hdr, data, wr) == ESP_OK;
+}
+
+static void study_load(void)
+{
+    const esp_partition_t *p = study_part();
+    study_hdr_t hdr;
+    if (!p || esp_partition_read(p, STUDY_AT, &hdr, sizeof hdr) != ESP_OK || memcmp(hdr.magic, "Stu1", 4)) return;
+    if (hdr.kind == 1 && hdr.len > STUDY_TEXT_MAX) return;
+    if (hdr.kind == 2 && (hdr.w > STUDY_IMG || hdr.h > STUDY_IMG || hdr.len != (uint32_t)hdr.w * hdr.h * 2)) return;
+    if (hdr.kind != 1 && hdr.kind != 2) return;
+    uint8_t *b = malloc(hdr.len + 1);
+    if (!b || esp_partition_read(p, STUDY_AT + sizeof hdr, b, hdr.len) != ESP_OK) { free(b); return; }
+    b[hdr.len] = 0;
+    ui_lock();
+    if (hdr.kind == 1) study_text((char *)b, hdr.len);
+    else study_image((uint16_t *)b, hdr.w, hdr.h);
+    ui_unlock();
+    free(b);
+}
+
+static void rx_drop(void) { free(rx.buf); rx = (typeof(rx)){0}; }
+
+static void study_rx(char *s) /* "study ..." already stripped to the rest; answers @U */
+{
+    while (*s == ' ') s++;
+    if (!strcmp(s, "clear")) {
+        rx_drop();
+        study_erase();
+        ui_lock(), study_clear(), ui_unlock();
+        put("@U ok\n");
+        return;
+    }
+    if (*s == 'T' || *s == 'I') {
+        rx_drop();
+        int len = 0, w = 0, h = 0;
+        if (*s == 'T') {
+            len = atoi(s + 1);
+            if (len < 0 || len > STUDY_TEXT_MAX) { put("@U bad\n"); return; }
+            rx.kind = 1, rx.expect = len;
+        } else if (sscanf(s + 1, "%d %d", &w, &h) != 2 || w < 1 || h < 1 || w > STUDY_IMG || h > STUDY_IMG) {
+            put("@U bad\n");
+            return;
+        } else rx.kind = 2, rx.w = w, rx.h = h, rx.expect = w * h * 2;
+        if (rx.expect && !(rx.buf = calloc(1, (size_t)rx.expect + 16))) { rx_drop(); put("@U nomem\n"); return; }
+        put("@U +\n");
+        return;
+    }
+    if (*s == '+') {
+        unsigned off = 0;
+        char *sp = strchr(s + 1, ' ');
+        if (!rx.buf || !sp || sscanf(s + 1, "%x", &off) != 1 || (int)off > rx.expect) { put("@U bad\n"); return; }
+        int n = b64dec(sp + 1, rx.buf + off, rx.expect - (int)off);
+        if (n < 0) { put("@U bad\n"); return; }
+        if ((int)off + n > rx.got) rx.got = (int)off + n;
+        char a[24];
+        snprintf(a, sizeof a, "@U + %x\n", rx.got);
+        put(a);
+        return;
+    }
+    if (*s == '.') {
+        if (!rx.buf || rx.got != rx.expect) { put("@U short\n"); return; }
+        bool ok = study_save(rx.kind, rx.buf, rx.expect, rx.w, rx.h);
+        if (ok) {
+            ui_lock();
+            if (rx.kind == 1) study_text((char *)rx.buf, (size_t)rx.expect);
+            else study_image((uint16_t *)rx.buf, rx.w, rx.h);
+            ui_unlock();
+        }
+        rx_drop();
+        put(ok ? "@U ok\n" : "@U flash\n");
+        return;
+    }
+    put("@U bad\n");
 }
 
 static void status(void)
@@ -194,9 +317,9 @@ static void json_str(char *b, size_t n, const char *s) /* a JSON string, quoted,
 static void config(void) /* @C: everything the settings page shows */
 {
     static char b[1600], t[260];
-    int n = snprintf(b, sizeof b, "@C {\"ver\":\"%s\",\"power\":%d,\"bright\":%d,\"eco\":%d,\"theme\":%d,\"privacy\":%d,\"feat\":[",
+    int n = snprintf(b, sizeof b, "@C {\"ver\":\"%s\",\"power\":%d,\"bright\":%d,\"eco\":%d,\"theme\":%d,\"privacy\":%d,\"os\":%d,\"feat\":[",
                      esp_app_get_description()->version, pip_power_after(), settings_brightness(), pip_eco_on(), theme_index(),
-                     phone_privacy());
+                     phone_privacy(), phone_os());
     for (int f = 0; f < PIP_F_COUNT; f++) n += snprintf(b + n, sizeof b - n, "%s%d", f ? "," : "", pip_feature_on(f));
     const char *names[3] = {profile.first, profile.last, profile.org}, *keys[3] = {"first", "last", "org"};
     n += snprintf(b + n, sizeof b - n, "]");
@@ -223,6 +346,7 @@ static void field(char *dst, size_t n, char **s) /* the next "|"-separated field
 
 static void command(char *line)
 {
+    if (!strncmp(line, "study", 5) && (line[5] == 0 || line[5] == ' ')) { study_rx(line + 5); return; }
     /* the profile, with spaces in it: name first|last|org, link i service|handle|url (an empty url clears it) */
     if (!strncmp(line, "name ", 5) || !strncmp(line, "link ", 5)) {
         char *s = line + 5;
@@ -275,6 +399,8 @@ static void command(char *line)
     else if (!strcmp(c, "eco") && n > 1) pip_eco(a1 != 0), settings_save();              /* energy saving */
     else if (!strcmp(c, "bright") && n > 1) settings_bright((int)a1), settings_save(); /* % */
     else if (!strcmp(c, "privacy") && n > 1) phone_set_privacy((int)a1), settings_save();
+    else if (!strcmp(c, "os") && n > 1) /* 0 / iphone, or 1 / android. The link drops so the peer pairs again on the new map */
+        phone_set_os(!strcmp(arg[1], "android") || (strcmp(arg[1], "iphone") && a1 == 1.0f) ? PHONE_OS_ANDROID : PHONE_OS_IPHONE), settings_save();
     else if (!strcmp(c, "theme") && n > 1) shell_set_theme((int)a1);                   /* kept by main.c theme_keep */
     else if (!strcmp(c, "demo")) {
         demo_s = (int)a1, demo_n = 0, demo_k = 0, demo_next = 0;
@@ -303,6 +429,7 @@ static void debug_task(void *arg)
     cfg.rx_buffer_size = 512;
     ble_lines = xQueueCreateWithCaps(8, 160, MALLOC_CAP_SPIRAM); /* internal RAM is the scarce one */
     hist_load();
+    study_load();
     if (usb_serial_jtag_driver_install(&cfg) != ESP_OK) vTaskDelete(NULL);
     static char line[200];
     int len = 0;

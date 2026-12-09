@@ -7,6 +7,7 @@
 #include "pip.h"
 #include "profile.h"
 #include "shell.h"
+#include "study.h"
 #include "theme.h"
 #include "voice.h"
 #include <math.h>
@@ -1261,116 +1262,6 @@ static void sw_close(void)
     sw.time = NULL;
 }
 
-/* ================= badge: the name, big; a tap or the top button changes the layout ================= */
-
-#ifdef KEYPET_AITU /* the owner's own build: the AITU mark (not part of the public firmware) */
-extern const lv_image_dsc_t aitu_mark_420, aitu_mark_118; /* drawn at these sizes from the vector: tools/aitu.py */
-#endif
-#define BADGE_FIRST profile.first /* set in the panel */
-#define BADGE_LAST profile.last
-
-static struct { lv_obj_t *box; int look; } bd; /* the look stays while the badge is closed */
-
-/* the AITU rings are round about the dot at (137, 120) of the 240 px mask: that dot goes to (cx, cy) */
-static void badge_mark(int size, int cx, int cy, uint32_t color)
-{
-#ifndef KEYPET_AITU
-    /* Pip's own eyes, drawn at the size asked for from their outline: sharp at any size */
-    static lv_draw_buf_t *eyes[2];
-    lv_draw_buf_t **b = &eyes[size == 118 ? 0 : 1];
-    if (!*b) {
-        *b = lv_draw_buf_create((uint32_t)size, (uint32_t)size, LV_COLOR_FORMAT_A8, 0);
-        if (!*b) return;
-        doodle_icon_mask(ICON_PIP, (*b)->data, (int)(*b)->header.stride, size);
-    }
-    lv_obj_t *e = lv_image_create(bd.box);
-    lv_image_set_src(e, *b);
-    lv_obj_set_style_image_recolor(e, lv_color_hex(color), 0);
-    lv_obj_set_style_image_recolor_opa(e, LV_OPA_COVER, 0);
-    lv_obj_set_pos(e, cx - size / 2, cy - size / 2);
-#else
-    /* each size has its own mask made from the logo's vector: a scaled raster goes soft */
-    const lv_image_dsc_t *src = size == 118 ? &aitu_mark_118 : &aitu_mark_420;
-    int w = (int)src->header.w;
-    lv_obj_t *m = lv_image_create(bd.box);
-    lv_image_set_src(m, src);
-    lv_obj_set_style_image_recolor(m, lv_color_hex(color), 0);
-    lv_obj_set_style_image_recolor_opa(m, LV_OPA_COVER, 0);
-    lv_obj_set_pos(m, cx - 137 * w / 240, cy - 120 * w / 240);
-    if (w != size) lv_image_set_pivot(m, 137 * w / 240, 120 * w / 240), lv_image_set_scale(m, (uint32_t)(256 * size / w));
-#endif
-}
-
-static void badge_line(const char *text, const lv_font_t *font, uint32_t color, int y, int space)
-{
-    lv_obj_set_style_text_letter_space(th_text_at(bd.box, font, color, text, -1, y), space, 0);
-}
-
-static void badge_build(void)
-{
-    lv_obj_clean(bd.box);
-    const lv_font_t *big = th->big ? th->big : th->body;
-    if (bd.look == 0) { /* the name alone, on a dial */
-        if (TH_TERMINAL) {
-            static th_cell_t ring[72];
-            th_ring(ring, 72, 214, 5);
-            for (int i = 0; i < 72; i += 6) ring[i].color = th->mute;
-            th_cells(bd.box, ring, 72);
-        } else {
-            lv_obj_t *sc = lv_scale_create(bd.box);
-            lv_obj_set_size(sc, 444, 444);
-            lv_obj_center(sc);
-            lv_scale_set_mode(sc, LV_SCALE_MODE_ROUND_INNER);
-            lv_scale_set_angle_range(sc, 360);
-            lv_scale_set_rotation(sc, 270);
-            lv_scale_set_total_tick_count(sc, 61);
-            lv_scale_set_major_tick_every(sc, 5);
-            lv_scale_set_label_show(sc, false);
-            lv_obj_set_style_arc_width(sc, 0, 0);
-            lv_obj_set_style_length(sc, 7, LV_PART_ITEMS);
-            lv_obj_set_style_line_width(sc, 2, LV_PART_ITEMS);
-            lv_obj_set_style_line_color(sc, lv_color_hex(th->faint), LV_PART_ITEMS);
-            lv_obj_set_style_length(sc, 14, LV_PART_INDICATOR);
-            lv_obj_set_style_line_width(sc, 2, LV_PART_INDICATOR);
-            lv_obj_set_style_line_color(sc, lv_color_hex(th->dim), LV_PART_INDICATOR);
-        }
-        badge_line(BADGE_FIRST, big, th->text, 152, 2);
-        badge_line(BADGE_LAST, big, th->text, 224, 2);
-        th_box(bd.box, SCR / 2 - 40, 310, 80, 4, 0, th->accent);
-        if (profile.org[0]) badge_line(profile.org, th->tiny_bold, th->dim, 336, 6);
-    } else if (bd.look == 1) { /* the mark small on top, the name under it */
-        badge_mark(118, SCR / 2, 112, th->text);
-        badge_line(BADGE_FIRST, big, th->text, 204, 1);
-        badge_line(BADGE_LAST, big, th->text, 266, 1);
-        th_box(bd.box, SCR / 2 - 80, 350, 160, 2, 0, th->faint);
-        if (profile.org[0]) badge_line(profile.org, th->tiny_bold, th->accent, 366, 6);
-    } else { /* the mark faint behind the name */
-        badge_mark(420, SCR / 2, SCR / 2, th->faint);
-        badge_line(BADGE_FIRST, big, th->text, 164, 2);
-        badge_line(BADGE_LAST, big, th->text, 236, 2);
-        th_box(bd.box, SCR / 2 - 20, 320, 40, 4, 0, th->accent);
-    }
-}
-
-static void badge_next(void) { bd.look = (bd.look + 1) % 3, badge_build(); }
-static void badge_tap(lv_event_t *e) { (void)e; badge_next(); }
-
-static bool badge_button(int id)
-{
-    if (id != PIP_BTN_PWR) return false;
-    badge_next();
-    return true;
-}
-
-static void badge_open(lv_obj_t *scr)
-{
-    bd.box = th_box(scr, 0, 0, SCR, SCR, 0, 0);
-    lv_obj_set_style_bg_opa(bd.box, LV_OPA_TRANSP, 0);
-    lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(scr, badge_tap, LV_EVENT_CLICKED, NULL);
-    badge_build();
-}
-
 /* ================= noise: a sound level meter for the studio, the colour says how quiet it is ================= */
 
 #define NZ_LO 20  /* the dial's range, dB */
@@ -2277,7 +2168,6 @@ const app_t apps[] = {
     {.id = "care", .name = "Пип", .icon = ICON_PIP, .color = 0x00DAC3, .open = care_open, .close = care_close},
     {.id = "qr", .name = "Quick QR", .icon = ICON_QR, .color = 0x48484A, .open = qr_open, .close = qr_close, .awake = true},
     {.id = "noise", .name = "Шумомер", .icon = ICON_NOISE, .color = 0x34C759, .open = nz_open, .close = nz_close, .awake = true},
-    {.id = "badge", .name = "Бейдж", .icon = ICON_BADGE, .color = 0x6D7CFF, .open = badge_open, .button = badge_button, .awake = true},
     {.id = "timer", .name = "Таймер", .icon = ICON_TIMER, .color = 0xFF9230, .open = timer_open, .close = timer_close,
      .button = timer_button, .awake = true},
     {.id = "stopwatch", .name = "Секундомер", .icon = ICON_STOPWATCH, .color = 0xFF4245, .open = sw_open, .close = sw_close,
@@ -2295,6 +2185,8 @@ const app_t apps[] = {
     {.id = "remote", .name = "Пульт", .icon = ICON_REMOTE, .color = 0x5E5CE6, .open = phone_remote_open, .close = phone_remote_close,
      .button = phone_remote_button,
      .button_up = phone_remote_button_up, .imu = phone_remote_imu, .gyro = phone_remote_gyro, .awake = true},
+    {.id = "study", .name = "Учёба", .icon = ICON_STUDY, .color = 0x64D2FF, .open = study_open, .close = study_close,
+     .vertical = true, .awake = true},
     /* the games, listed by "games" and not in the menu */
     {.id = "ball", .name = "Шарик", .icon = ICON_GAME, .color = 0xDB34F2, .open = game_open, .close = game_close, .imu = game_imu,
      .button = game_button, .group = "games"},

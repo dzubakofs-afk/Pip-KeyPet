@@ -217,7 +217,13 @@ details p{margin:8px 0 0}
         </div>
 
         <div class="card">
-          <h3>Уведомления с iPhone</h3>
+          <h3>Телефон</h3>
+          <div><label for="os">Какой телефон</label>
+            <select id="os">
+              <option value="0">Авто — iPhone как раньше, Android сам жмёт кнопки музыки</option>
+              <option value="1">Не спрашивать службы Apple (если Android не подключается)</option>
+            </select></div>
+          <p class="muted">Play, трек и громкость с Android работают без приложения и без смены этого пункта. Название песни с Android не приходит. Если Pip уже был в Bluetooth — забудьте его и подключите снова, иначе останутся старые кнопки (только громкость). Уведомления с Android не приходят.</p>
           <div><label for="privacy">Что видно на экране брелока</label>
             <select id="privacy">
               <option value="1">Скрыто: приложение и время, текст — когда откроешь</option>
@@ -225,7 +231,19 @@ details p{margin:8px 0 0}
               <option value="2">Выключены: текст не приходит вообще</option>
             </select></div>
           <p class="muted">Коды, пароли и банки брелок не сохраняет ни в каком режиме.</p>
-          <p class="muted"><b style="color:var(--text)">Подключить iPhone:</b> Настройки → Bluetooth → Pip, затем подтверди код на брелоке верхней кнопкой.</p>
+          <p class="muted"><b style="color:var(--text)">Подключить телефон:</b> настройки Bluetooth → забыть Pip, если он уже есть → подключить Pip → подтвердить код на брелоке верхней кнопкой. iPhone после этого спросит про уведомления. Android начнёт слушаться кнопок в приложении «Музыка».</p>
+        </div>
+
+        <div class="card wide">
+          <h3>Учёба</h3>
+          <p class="muted">Последний пункт меню на Пипе. Сначала подключите брелок кабелем или кнопкой «Без кабеля, по Bluetooth» (Chrome на Android тоже так умеет). Фото само сожмётся до 96×96. Длинный текст на экране листается. Последнее присланное остаётся в памяти брелока.</p>
+          <textarea id="studyText" rows="4" maxlength="3000" placeholder="Текст конспекта" style="width:100%;background:var(--raised);color:var(--text);border:1px solid var(--line);border-radius:12px;padding:10px;font:16px var(--sans)"></textarea>
+          <div class="row" style="margin-top:12px">
+            <button class="main" id="studySendText">Отправить текст</button>
+            <label class="main" style="display:inline-block;padding:10px 16px;border-radius:12px;background:var(--acc);color:#fff;cursor:pointer">Фото<input id="studyFile" type="file" accept="image/*" hidden></label>
+            <button id="studyClear">Стереть</button>
+            <span class="saved" id="studyState"></span>
+          </div>
         </div>
 
         <div class="card wide">
@@ -249,7 +267,7 @@ details p{margin:8px 0 0}
         <div class="card wide">
           <div class="flashbox">
             <button class="main" id="flash">Прошить</button>
-            <div><div class="bar"><i id="prog"></i></div><p id="flashState" class="muted" style="margin-top:8px">Питомец, настройки и подключённый iPhone при обновлении сохраняются.</p></div>
+            <div><div class="bar"><i id="prog"></i></div><p id="flashState" class="muted" style="margin-top:8px">Питомец, настройки и сопряжённый телефон при обновлении сохраняются.</p></div>
           </div>
           <details class="muted"><summary>Не получается?</summary>
             <p>Брелок не появляется в списке: попробуй другой кабель или другой USB-порт. На Linux один раз выполни
@@ -315,6 +333,8 @@ function onLine(l) {
     const s = JSON.parse(l.slice(3));
     $('mood').textContent = s.m;
     $('bat').textContent = s.bat >= 0 ? `${s.bat}%${s.ch ? ' · заряжается' : ''}` : '—';
+  } else if (l.startsWith('@U ')) {
+    if (studyWait) { const f = studyWait; studyWait = null; f(l.slice(3).trim()); }
   } else if (l.startsWith('@C ')) { cfg = JSON.parse(l.slice(3)); fill(); }
   else if (l.startsWith('@B ') && batRows) {
     if (l === '@B end') {
@@ -412,6 +432,7 @@ function fill() {
   $('bright').value = cfg.bright; $('brightOut').textContent = cfg.bright + '%';
   $('eco').checked = !!cfg.eco;
   $('theme').value = cfg.theme; $('privacy').value = cfg.privacy;
+  $('os').value = cfg.os === 1 ? '1' : '0';
   for (const [f] of FEATS) $('f' + f).checked = !!cfg.feat[f];
   $('ver').textContent = cfg.ver || '—';
   $('needlink').textContent = 'Изменения сохраняются в самом брелоке сразу.';
@@ -427,7 +448,77 @@ $('bright').onchange = e => send('bright ' + e.target.value);
 $('eco').onchange = e => send('eco ' + (e.target.checked ? 1 : 0));
 $('theme').onchange = e => send('theme ' + e.target.value);
 $('privacy').onchange = e => send('privacy ' + e.target.value);
+$('os').onchange = e => send('os ' + e.target.value);
 $('feats').onchange = e => send(`feat ${e.target.id.slice(1)} ${e.target.checked ? 1 : 0}`);
+
+/* ---------- Учёба: text or a 96×96 RGB565 photo, chunked so a Bluetooth packet can carry it ---------- */
+let studyWait = null;
+function expectU() {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => { studyWait = null; reject(new Error('Пип не ответил')); }, 8000);
+    studyWait = s => { clearTimeout(t); resolve(s); };
+  });
+}
+async function studySend(line) {
+  if (!port && !ble) throw new Error('сначала подключите Пипа');
+  const p = expectU();
+  await send(line);
+  const ans = await p;
+  if (ans === 'bad' || ans === 'short' || ans === 'nomem' || ans === 'flash') throw new Error(ans);
+  return ans;
+}
+async function studyUpload(head, bytes) {
+  $('studyState').textContent = '0%'; $('studyState').classList.add('show');
+  await studySend(head);
+  const raw = 48;
+  for (let off = 0; off < bytes.length; off += raw) {
+    const n = Math.min(raw, bytes.length - off);
+    let bin = '';
+    for (let i = 0; i < n; i++) bin += String.fromCharCode(bytes[off + i]);
+    await studySend(`study + ${off.toString(16)} ${btoa(bin)}`);
+    $('studyState').textContent = `${Math.round((off + n) / bytes.length * 100)}%`;
+  }
+  await studySend('study .');
+  $('studyState').textContent = 'на Пипе';
+}
+$('studySendText').onclick = async () => {
+  try {
+    const bytes = new TextEncoder().encode($('studyText').value).slice(0, 3000);
+    if (!bytes.length) throw new Error('пустой текст');
+    await studyUpload(`study T ${bytes.length}`, bytes);
+  } catch (e) { $('studyState').textContent = e.message; $('studyState').classList.add('show'); }
+};
+$('studyFile').onchange = async e => {
+  const file = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    const img = await new Promise((res, rej) => {
+      const im = new Image();
+      im.onload = () => res(im);
+      im.onerror = () => rej(new Error('не открылось'));
+      im.src = URL.createObjectURL(file);
+    });
+    const c = document.createElement('canvas');
+    c.width = c.height = 96;
+    const g = c.getContext('2d');
+    const s = Math.max(96 / img.width, 96 / img.height);
+    const w = img.width * s, h = img.height * s;
+    g.fillStyle = '#000'; g.fillRect(0, 0, 96, 96);
+    g.drawImage(img, (96 - w) / 2, (96 - h) / 2, w, h);
+    const d = g.getImageData(0, 0, 96, 96).data;
+    const out = new Uint8Array(96 * 96 * 2);
+    for (let i = 0, p = 0; i < d.length; i += 4, p += 2) {
+      const v = (d[i] >> 3) << 11 | (d[i + 1] >> 2) << 5 | (d[i + 2] >> 3);
+      out[p] = v & 255; out[p + 1] = v >> 8;
+    }
+    await studyUpload('study I 96 96', out);
+  } catch (err) { $('studyState').textContent = err.message; $('studyState').classList.add('show'); }
+};
+$('studyClear').onclick = async () => {
+  try { await studySend('study clear'); $('studyState').textContent = 'стёрто'; $('studyState').classList.add('show'); }
+  catch (e) { $('studyState').textContent = e.message; $('studyState').classList.add('show'); }
+};
 
 /* ---------- tabs ---------- */
 $('tabs').onclick = e => {

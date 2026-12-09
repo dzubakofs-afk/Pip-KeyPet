@@ -41,6 +41,7 @@ static struct {
     int host;        /* HOST_*: a computer, for the remote */
     bool pair_host;  /* the pairing overlay is the computer's */
     bool mu_phone;   /* the music app drives the iPhone though a computer is here too (a tap switches) */
+    int media;       /* PHONE_MEDIA_*: HID keys (Android) have no track to show */
     void (*host_cb)(int what, int dx, int dy);
 } ph = {.vol = 0.5f};
 
@@ -169,7 +170,7 @@ static void pair_show(void)
         lv_obj_set_style_line_rounded(ln, true, 0);
         lv_obj_set_pos(ln, SCR / 2 - 17, 92);
     }
-    th_text_at(o, th->tiny, th->dim, ph.pair_host ? "сопряжение с компьютером" : "сопряжение с iphone", -1, 177);
+    th_text_at(o, th->tiny, th->dim, ph.pair_host ? "сопряжение с компьютером" : "сопряжение с телефоном", -1, 177);
     char code[16];
     snprintf(code, sizeof code, "%03u %03u", (unsigned)(ph.code / 1000 % 1000), (unsigned)(ph.code % 1000));
     th_plate(o, 118, 204, 230, 52, th->body, code, false, NULL);
@@ -185,7 +186,7 @@ void phone_link(int state, uint32_t code)
     if (state == PHONE_PAIRING) ph.pair_host = false, pair_show();
     else if (!ph.pair_host) pair_hide();
     if (state != PHONE_ON) { /* whatever the phone told us is stale now */
-        ph.n = 0, ph.tr.has = false;
+        ph.n = 0, ph.tr.has = false, ph.media = PHONE_MEDIA_NONE;
         if (ph.call.on) phone_call(0, NULL, NULL);
     }
     if (was != state) reopen_app();
@@ -219,6 +220,28 @@ static void (*privacy_cb)(int);
 static const char *const privacy_word[PHONE_PRIV_COUNT] = {"открыто", "скрыто", "выкл"};
 void phone_on_privacy(void (*cb)(int)) { privacy_cb = cb; }
 int phone_privacy(void) { return privacy; }
+
+/* ---------- which phone: iPhone (default) or Android media keys ---------- */
+static int link_os = PHONE_OS_IPHONE;
+static void (*os_cb)(int);
+void phone_on_os(void (*cb)(int)) { os_cb = cb; }
+int phone_os(void) { return link_os; }
+void phone_set_os(int os)
+{
+    int next = os == PHONE_OS_ANDROID ? PHONE_OS_ANDROID : PHONE_OS_IPHONE;
+    if (next == link_os) return;
+    link_os = next;
+    if (os_cb) os_cb(link_os);
+}
+
+void phone_media(int kind)
+{
+    if (kind != PHONE_MEDIA_AMS && kind != PHONE_MEDIA_HID) kind = PHONE_MEDIA_NONE;
+    if (ph.media == kind) return;
+    ph.media = kind;
+    /* the link coming up rebuilds the open app itself; a change while it is already up must too */
+    if (ph.link == PHONE_ON && ph.app && !strcmp(ph.app, "music")) reopen_app();
+}
 
 static void lower(char *d, size_t n, const char *s) /* UTF-8 lower case for Latin and Russian, to search in */
 {
@@ -376,7 +399,8 @@ static void offline(lv_obj_t *scr, int icon, const char *name)
         lv_obj_t *img = lv_image_create(scr);
         lv_image_set_src(img, shell_icon(icon));
         lv_obj_align(img, LV_ALIGN_CENTER, 0, -60);
-        lv_obj_t *l = th_text(scr, th->small, th->dim, ph.link == PHONE_PAIRING ? "Сверьте код на iPhone" : "Нужен iPhone по Bluetooth.\nПодключите его в настройках.");
+        const char *msg = ph.link == PHONE_PAIRING ? "Сверьте код на телефоне" : "Нужен телефон по Bluetooth.\nПодключите Pip в его настройках.";
+        lv_obj_t *l = th_text(scr, th->small, th->dim, msg);
         lv_obj_align(l, LV_ALIGN_CENTER, 0, 70);
         return;
     }
@@ -392,7 +416,7 @@ static void offline(lv_obj_t *scr, int icon, const char *name)
     int pic = icon == ICON_BELL ? 0 : icon == ICON_MUSIC ? 1 : 2;
     th_cells(scr, cells, th_pattern(cells, pics[pic], 10, 196, 88, 11, 9, th->text));
     th_text_at(scr, th->body, th->text, "нет связи", -1, 214);
-    lv_obj_t *l = th_text_at(scr, th->tiny, th->dim, "нужен iphone\nи bluetooth le", -1, 257);
+    lv_obj_t *l = th_text_at(scr, th->tiny, th->dim, "нужен телефон\nи bluetooth le", -1, 257);
     lv_obj_set_style_text_line_space(l, 4, 0);
     lv_obj_t *row = lv_obj_create(scr);
     lv_obj_remove_style_all(row);
@@ -726,13 +750,14 @@ static void mu_update(lv_timer_t *t)
         return;
     }
     bool has = ph.tr.has, playing = has && ph.tr.playing;
+    bool keys = ph.media == PHONE_MEDIA_HID && !has; /* Android: the buttons work, the phone sends no track */
     char s[112];
     snprintf(s, sizeof s, "%d%s%s", playing, has ? ph.tr.title : "", ph.tr.artist);
     if (strcmp(s, mu.shown)) { /* the text only when it changes: a new text restarts the running line */
         strcpy(mu.shown, s);
-        lv_label_set_text(mu.head, th_label(!(playing || !has) ? "музыка // пауза" : TH_TERMINAL ? "пип-01 // музыка" : "музыка"));
-        lv_label_set_text(mu.title, th_label(has ? ph.tr.title : "ничего не играет"));
-        lv_label_set_text(mu.artist, has ? th_label(ph.tr.artist) : "");
+        lv_label_set_text(mu.head, th_label(!(playing || !has) ? "музыка // пауза" : keys ? (TH_TERMINAL ? "пип-01 // android" : "музыка // android") : TH_TERMINAL ? "пип-01 // музыка" : "музыка"));
+        lv_label_set_text(mu.title, th_label(has ? ph.tr.title : keys ? "кнопки" : "ничего не играет"));
+        lv_label_set_text(mu.artist, has ? th_label(ph.tr.artist) : keys ? th_label("игра · трек · громкость") : "");
         lv_obj_set_style_text_color(mu.title, lv_color_hex(playing || !has ? th->text : th->dim), 0);
         if (mu.foot) lv_label_set_text(mu.foot, th_label(playing ? TH_UP " пауза   " TH_DOWN " назад" : TH_UP " играть   " TH_DOWN " назад"));
     }
@@ -1322,17 +1347,22 @@ static void bt_update(lv_timer_t *t)
             if (s.peer[i].role == r) p = &s.peer[i];
         char a[64], d[128], d2[96] = "";
         bool good = p && p->encrypted && (r != PEER_PHONE || p->ready);
-        snprintf(a, sizeof a, "%s%s", who[r], good ? "" : p ? " · подключается" : ""); /* the colour says it too */
+        const char *name = r == PEER_PHONE && p && p->hid && !p->ancs ? "android" : who[r];
+        snprintf(a, sizeof a, "%s%s", name, good ? "" : p ? " · подключается" : ""); /* the colour says it too */
         if (!p) snprintf(d, sizeof d, "%s", r == PEER_DEBUG ? "не подключена" : "не подключён");
         else {
             int k = snprintf(d, sizeof d, "%s", p->encrypted ? "шифр" : "без шифра");
             if (p->rssi) k += snprintf(d + k, sizeof d - k, " · %d дБм", p->rssi);
             snprintf(d + k, sizeof d - k, " · %d мин", p->secs / 60);
             if (r == PEER_PHONE && !p->ready) snprintf(d2, sizeof d2, "ищу службы...");
-            else if (r == PEER_PHONE) /* what works, one word each */
-                snprintf(d2, sizeof d2, "%s%s%s%s%s", p->ancs ? "уведомления" : "", p->ancs && (p->ams || p->cts) ? ", " : "",
-                         p->ams ? "музыка" : "", p->ams && p->cts ? ", " : "", p->cts ? "время" : ""),
-                    d2[0] || snprintf(d2, sizeof d2, "службы не найдены");
+            else if (r == PEER_PHONE) { /* what works, one word each; the iPhone's words stay as they were when hid is off */
+                int k = 0;
+                if (p->ancs) k += snprintf(d2 + k, sizeof d2 - k, "уведомления");
+                if (p->ams) k += snprintf(d2 + k, sizeof d2 - k, "%sмузыка", k ? ", " : "");
+                else if (p->hid) k += snprintf(d2 + k, sizeof d2 - k, "%sмузыка кнопками", k ? ", " : "");
+                if (p->cts) k += snprintf(d2 + k, sizeof d2 - k, "%sвремя", k ? ", " : "");
+                if (!k) snprintf(d2, sizeof d2, "службы не найдены");
+            }
         }
         lv_label_set_text(bt.rows[r][0], th_label(a));
         lv_obj_set_style_text_color(bt.rows[r][0], lv_color_hex(good ? th->text : p ? th->accent : th->dim), 0);

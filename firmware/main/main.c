@@ -90,6 +90,17 @@ static void privacy_load(void)
     phone_on_privacy(privacy_save);
 }
 
+/* iPhone (0, the default) or Android media keys (1). Same NVS namespace as the rest of the panel. */
+static void os_load(void)
+{
+    nvs_handle_t h;
+    int8_t v;
+    if (nvs_open("keypet", NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_i8(h, "os", &v) == ESP_OK) phone_set_os(v);
+        nvs_close(h);
+    }
+}
+
 /* The owner's settings and profile (the badge, the QR links), kept in NVS: what the panel changes */
 static int bright = 80; /* the panel's full brightness, % */
 static volatile bool bright_changed; /* the panel task applies it */
@@ -107,6 +118,7 @@ void settings_save(void)
     nvs_set_u8(h, "bright", (uint8_t)bright);
     nvs_set_u8(h, "eco", pip_eco_on());
     nvs_set_i8(h, "privacy", (int8_t)phone_privacy());
+    nvs_set_i8(h, "os", (int8_t)phone_os());
     nvs_commit(h);
     nvs_close(h);
 }
@@ -821,6 +833,7 @@ void app_main(void)
     lv_rand_set_seed(esp_random());
     theme_load(); /* before the UI is built in it */
     privacy_load();
+    os_load();
     settings_load();
     lv_display_add_event_cb(disp, refr_cb, LV_EVENT_REFR_START, NULL);
     lv_display_add_event_cb(disp, refr_cb, LV_EVENT_REFR_READY, NULL);

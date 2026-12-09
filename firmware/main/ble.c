@@ -6,6 +6,11 @@
      CTS   the phone's clock and time zone -> the system clock (Pip's day and the clock app)
    Pip is also a tiny Bluetooth keyboard with two media keys (HID): iOS lists keyboards in Settings -> Bluetooth
    (a plain BLE device it would not show), and "volume up" is the Camera app's shutter.
+   Android has no AMS. The phone HID report always carries play/pause, next and previous beside volume
+   (bit 0 is still volume up, so an iPhone that cached the old map keeps the camera shutter). A peer that does
+   not call itself an iPhone is armed at once: the music app's commands leave as those bits, and the screen
+   stops asking for an iPhone. A peer that does (or an iPhone) is still discovered; AMS wins when it is there,
+   otherwise the same bits. Notifications from Android need an app (docs/ANDROID_PORT.md).
    To a computer Pip is a mouse, page keys and media keys (a second HID service, last in the table so the iPhone's
    cached handles stay put): the remote app and the music app. Its report map has the keyboard only for the computer's
    connection; the phone reads a mouse alone, or iOS would hide its on-screen keyboard. Connections: the phone, the debug
@@ -72,13 +77,16 @@ static struct {
     uint16_t cccd;
     int step, retries;
     bool is_phone; /* it said so (Appearance): never taken for a computer, however slow its services are */
+    bool hid_media; /* Android, and it has no AMS: music commands leave as consumer HID bits */
     uint32_t call_uid;
 } b = {.conn = BLE_HS_CONN_HANDLE_NONE};
 
 static void advertise(void);
 static void step(void);
 static void key(uint8_t bits);
+static void key_hold(uint8_t bits);
 static void host_take(uint16_t conn);
+static void android_ready(void);
 static uint16_t pair_conn = BLE_HS_CONN_HANDLE_NONE; /* the connection the numeric comparison is for */
 
 static void ui(void (*fn)(void *), void *arg) /* run UI code under the LVGL lock */
@@ -90,6 +98,7 @@ static void ui(void (*fn)(void *), void *arg) /* run UI code under the LVGL lock
 static void ui_link_off(void *a) { (void)a; phone_link(PHONE_OFF, 0); }
 static void ui_link_on(void *a) { (void)a; phone_link(PHONE_ON, 0); }
 static void ui_link_pair(void *a) { phone_link(PHONE_PAIRING, *(uint32_t *)a); }
+static void ui_media_hid(void *a) { (void)a; phone_media(PHONE_MEDIA_HID); }
 
 /* ---------- ANCS: notifications ---------- */
 #define Q_MAX 24
@@ -243,7 +252,12 @@ static void command(int cmd, uint32_t uid)
     case PHONE_PREV:
     case PHONE_VOL_UP:
     case PHONE_VOL_DOWN:
-        if (b.rc) ble_gattc_write_flat(b.conn, b.rc, &remote[cmd], 1, NULL, NULL);
+        if (b.rc) ble_gattc_write_flat(b.conn, b.rc, &remote[cmd], 1, NULL, NULL); /* iPhone: AMS, unchanged */
+        else if (b.hid_media) { /* Android: consumer bits on the phone's HID report. bit 0 is still volume up */
+            static const uint8_t bit[] = {[PHONE_VOL_UP] = 0x01, [PHONE_VOL_DOWN] = 0x02, [PHONE_PLAY_PAUSE] = 0x04,
+                                          [PHONE_NEXT] = 0x08, [PHONE_PREV] = 0x10};
+            key_hold(bit[cmd]);
+        }
         break;
     case PHONE_PAIR_OK:
     case PHONE_PAIR_CANCEL:
@@ -404,17 +418,16 @@ static void step(void)
                 ble_npl_callout_reset(&again, ble_npl_time_ms_to_ticks32(2000));
                 return;
             }
-            if (!b.ns && !b.eu && !b.is_phone) { /* no notifications and no music: a computer, for the remote; the phone's place is free */
-                uint16_t c = b.conn;
-                b = (typeof(b)){.own_addr = b.own_addr, .conn = BLE_HS_CONN_HANDLE_NONE};
-                ui(ui_link_off, NULL);
-                host_take(c);
-                return;
-            }
-            ESP_LOGI(TAG, "iPhone ready: ANCS %s, AMS %s, CTS %s", b.ns && b.ds && b.cp ? "yes" : "no", b.eu && b.rc ? "yes" : "no", b.ct ? "yes" : "no");
+            /* No Apple media service. Stay the phone and send consumer HID keys. A computer that
+               announced itself already left in decide(); taking this peer as a computer put Android on
+               the mouse service and left the music screen asking for an iPhone. */
+            b.hid_media = !b.rc;
+            ESP_LOGI(TAG, "%s ready: ANCS %s, AMS %s, CTS %s", b.hid_media ? "Android" : "iPhone",
+                     b.ns && b.ds && b.cp ? "yes" : "no", b.eu && b.rc ? "yes" : "no", b.ct ? "yes" : "no");
             if (addr_add(b.conn, phones, &phones_n, "phones")) /* a new phone: it may have read the computer's keys */
                 ble_svc_gatt_changed(0x0001, 0xFFFF);
             b.ready = true;
+            if (b.hid_media) ui(ui_media_hid, NULL); /* before the link: the music screen rebuilds once, already knowing */
             ui(ui_link_on, NULL);
             ancs_fetch(); /* what queued up while we were looking around */
             return;
@@ -424,18 +437,13 @@ static void step(void)
     }
 }
 
-/* ---------- our own services: a two-key HID keyboard, the battery, who we are ---------- */
-static const uint8_t report_map[] = {
-    0x05, 0x0C,       /* usage page: consumer */
-    0x09, 0x01,       /* usage: consumer control */
-    0xA1, 0x01,       /* collection: application */
-    0x85, 0x01,       /*   report id 1 */
-    0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x02, /* two 1-bit buttons */
-    0x09, 0xE9,       /*   volume up: the Camera app's shutter */
-    0x09, 0xEA,       /*   volume down */
-    0x81, 0x02,       /*   input */
-    0x95, 0x06, 0x81, 0x03, /* padding to a byte */
-    0xC0,
+/* ---------- our own services: HID consumer keys, the battery, who we are ----------
+   Bit 0 is volume up, bit 1 volume down, as before (the iPhone camera shutter, and a phone that still
+   has the old map cached). Bits 2..4 are play/pause, next, previous — Android reads them when it pairs again. */
+static const uint8_t report_map_media[] = {
+    0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x01, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x05, /* five 1-bit buttons */
+    0x09, 0xE9, 0x09, 0xEA, 0x09, 0xCD, 0x09, 0xB5, 0x09, 0xB6,                                     /* vol+, vol-, play/pause, next, prev */
+    0x81, 0x02, 0x95, 0x03, 0x81, 0x03, 0xC0,                                                       /* pad to a byte */
 };
 /* The computer's, in its own service: a mouse with three buttons, x, y and a wheel (relative, report id 1), a keyboard
    (id 2: modifiers, reserved, six keys) and media keys (id 3: one consumer usage). The phone gets the mouse alone. */
@@ -481,8 +489,9 @@ static int hid_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
     if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR || ctxt->op == BLE_GATT_ACCESS_OP_WRITE_DSC) return 0; /* control point */
     switch (id) {
     case 0x2A4A: return read_flat(ctxt, info, 4);                            /* HID information */
-    case 0x2A4B:                                                             /* report map */
-        if (!rid) return read_flat(ctxt, report_map, sizeof report_map);
+    case 0x2A4B: /* report map. One map for every phone: bit 0 is still volume up (the iPhone shutter).
+                    Android learns play/pause, next and previous from the extra bits when it pairs. */
+        if (!rid) return read_flat(ctxt, report_map_media, sizeof report_map_media);
         /* the keys go to everyone but a phone we know (a keyboard on an iPhone hides its on-screen one). macOS reads this
            once, at pairing, and keeps it even when told the services changed: a computer must not get the short one */
         return phone_known(conn) ? read_flat(ctxt, mouse_map, sizeof mouse_map) : read_flat(ctxt, host_map, sizeof host_map);
@@ -547,12 +556,37 @@ static const struct ble_gatt_svc_def services[] = {
     {0},
 };
 
-static void key(uint8_t bits) /* press, then release */
+static struct ble_npl_callout key_up;
+static bool key_held;
+
+static void key_release_cb(struct ble_npl_event *ev) /* Android media: the release, a moment after the press */
+{
+    (void)ev;
+    key_held = false;
+    if (!b.connected || !report_handle) return;
+    uint8_t up = 0;
+    ble_gatts_notify_custom(b.conn, report_handle, ble_hs_mbuf_from_flat(&up, 1));
+}
+
+static void key(uint8_t bits) /* press, then release. The camera shutter: unchanged timing */
 {
     if (!b.connected || !report_handle) return;
+    if (key_held) ble_npl_callout_stop(&key_up), key_held = false;
     uint8_t up = 0;
     ble_gatts_notify_custom(b.conn, report_handle, ble_hs_mbuf_from_flat(&bits, 1));
     ble_gatts_notify_custom(b.conn, report_handle, ble_hs_mbuf_from_flat(&up, 1));
+}
+
+static void key_hold(uint8_t bits) /* a press long enough for Android's HID host to see the edge, then a release */
+{
+    if (!b.connected || !report_handle) return;
+    if (key_held) {
+        uint8_t up = 0;
+        ble_gatts_notify_custom(b.conn, report_handle, ble_hs_mbuf_from_flat(&up, 1));
+    }
+    ble_gatts_notify_custom(b.conn, report_handle, ble_hs_mbuf_from_flat(&bits, 1));
+    key_held = true;
+    ble_npl_callout_reset(&key_up, ble_npl_time_ms_to_ticks32(60));
 }
 
 /* ---------- the computer: the remote's pages, pointer and scroll, the music app's media keys ---------- */
@@ -695,8 +729,28 @@ static void decide(uint16_t c, int cat)
         advertise();
     }
     b.is_phone = cat == 1;
+    if (cat != 1) {
+        /* It did not call itself a phone, and it is not a computer (those already left). That is an
+           Android phone: it has no ANCS to find, and looking for it kept the screen on "connect iPhone". */
+        android_ready();
+        return;
+    }
+    /* Might still be an iPhone. Keys work while we look; AMS takes over if the phone has it. */
+    b.hid_media = true;
     b.step = 0, b.retries = 0;
+    ui(ui_link_on, NULL);
     step();
+}
+
+static void android_ready(void) /* media keys over HID, the phone slot, no Apple discovery */
+{
+    b.hid_media = true;
+    b.ready = true;
+    if (addr_add(b.conn, phones, &phones_n, "phones"))
+        ble_svc_gatt_changed(0x0001, 0xFFFF);
+    ESP_LOGI(TAG, "Android ready: media keys over HID");
+    ui(ui_media_hid, NULL);
+    ui(ui_link_on, NULL);
 }
 
 static uint16_t who_done = BLE_HS_CONN_HANDLE_NONE;
@@ -817,7 +871,7 @@ static int gap_event(struct ble_gap_event *e, void *arg)
             break;
         }
         ESP_LOGI(TAG, "disconnected (%d)", e->disconnect.reason);
-        b.connected = false, b.conn = BLE_HS_CONN_HANDLE_NONE;
+        b.connected = false, b.conn = BLE_HS_CONN_HANDLE_NONE, b.hid_media = false;
         ui(ui_link_off, NULL);
         advertise();
         break;
@@ -885,7 +939,7 @@ static void bt_peer(phone_bt_t *s, uint16_t c, int role)
     phone_peer_t *p = &s->peer[s->n++];
     *p = (phone_peer_t){.role = role, .rssi = rssi, .secs = c < 8 ? (int)((esp_timer_get_time() - since[c]) / 1000000) : 0,
                         .encrypted = d.sec_state.encrypted, .bonded = d.sec_state.bonded};
-    if (role == PEER_PHONE) p->ready = b.ready, p->ancs = b.ns && b.ds && b.cp, p->ams = b.eu && b.rc, p->cts = b.ct;
+    if (role == PEER_PHONE) p->ready = b.ready, p->ancs = b.ns && b.ds && b.cp, p->ams = b.eu && b.rc, p->cts = b.ct, p->hid = b.hid_media;
 }
 
 static void bt_query(phone_bt_t *s)
@@ -938,10 +992,13 @@ static void advertise(void)
                                   3, 0x03, 0x12, 0x18,    /* services: HID */
                                   3, 0x19, 0xC1, 0x03,    /* appearance: keyboard */
                                   4, 0x09, 'P', 'i', 'p'}; /* name */
-    uint8_t rsp[18] = {17, 0x15};
-    memcpy(rsp + 2, ANCS.value, 16);
     ble_gap_adv_set_data(adv, sizeof adv);
-    ble_gap_adv_rsp_set_data(rsp, sizeof rsp);
+    if (phone_os() == PHONE_OS_ANDROID) ble_gap_adv_rsp_set_data(adv, 0); /* no ANCS solicitation: a plain HID keyboard */
+    else {
+        uint8_t rsp[18] = {17, 0x15}; /* service solicitation: ANCS. iPhone mode only, the bytes it has always had */
+        memcpy(rsp + 2, ANCS.value, 16);
+        ble_gap_adv_rsp_set_data(rsp, sizeof rsp);
+    }
     if (ble_gap_adv_active()) return;
     struct ble_gap_adv_params p = {.conn_mode = BLE_GAP_CONN_MODE_UND, .disc_mode = BLE_GAP_DISC_MODE_GEN};
     int rc = ble_gap_adv_start(b.own_addr, NULL, BLE_HS_FOREVER, &p, gap_event, NULL);
@@ -964,6 +1021,19 @@ static void gatt_layout_check(void)
         ESP_LOGI(TAG, "services changed (%d -> %d): bonded peers will look again", v, GATT_LAYOUT);
     }
     nvs_close(h);
+}
+
+/* The owner switched phone mode. The report map the peer reads depends on it, and a peer already sorted
+   into the computer slot (an Android phone, in iPhone mode) has to connect again to land in the phone slot. */
+static void ble_os_changed(int os)
+{
+    if (!up) return;
+    if (ble_gap_adv_active()) ble_gap_adv_stop();
+    advertise();
+    ble_svc_gatt_changed(0x0001, 0xFFFF); /* ask it to read the report map again; forgetting Pip is still the sure way */
+    if (b.connected) ble_gap_terminate(b.conn, BLE_ERR_REM_USER_CONN_TERM);
+    else if (os == PHONE_OS_ANDROID && host_conn != BLE_HS_CONN_HANDLE_NONE)
+        ble_gap_terminate(host_conn, BLE_ERR_REM_USER_CONN_TERM);
 }
 
 static void on_sync(void)
@@ -995,6 +1065,7 @@ void ble_start(void)
     if (nimble_port_init() != ESP_OK) { ESP_LOGE(TAG, "NimBLE did not start"); return; }
     ble_npl_callout_init(&again, nimble_port_get_dflt_eventq(), look_again, NULL);
     ble_npl_callout_init(&claim, nimble_port_get_dflt_eventq(), claim_phone, NULL);
+    ble_npl_callout_init(&key_up, nimble_port_get_dflt_eventq(), key_release_cb, NULL);
     ble_hs_cfg.sync_cb = on_sync;
     ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
     ble_hs_cfg.sm_io_cap = BLE_HS_IO_DISPLAY_YESNO; /* numeric comparison: secure, and one button press */
@@ -1012,6 +1083,7 @@ void ble_start(void)
     phone_on_command(command);
     phone_on_bt(bt_query, bt_act);
     phone_on_host(host_cmd);
+    phone_on_os(ble_os_changed);
     hosts_load(); /* the computers we know */
     nimble_port_freertos_init(host_task);
     up = true;

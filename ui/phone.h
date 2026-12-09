@@ -70,7 +70,7 @@ enum { PHONE_PRIV_OPEN, PHONE_PRIV_HIDE, PHONE_PRIV_OFF, PHONE_PRIV_COUNT };
 enum { PEER_PHONE, PEER_COMPUTER, PEER_DEBUG, PEER_UNKNOWN };
 typedef struct {
     int role, rssi, secs;               /* rssi in dBm (0: unknown), how long it has been connected */
-    bool encrypted, bonded, ready, ancs, ams, cts; /* ready..cts: the phone's services */
+    bool encrypted, bonded, ready, ancs, ams, cts, hid; /* ready..cts: the phone's services; hid: media keys, no AMS */
 } phone_peer_t;
 typedef struct { int n, bonds; bool advertising; phone_peer_t peer[5]; } phone_bt_t;
 enum { BT_RECONNECT_PHONE, BT_FORGET_ALL };
@@ -80,6 +80,18 @@ void phone_bt_close(void);
 void phone_set_privacy(int mode);
 int phone_privacy(void);
 void phone_on_privacy(void (*cb)(int mode)); /* the host keeps the choice */
+
+/* Which phone the music keys are for. IPHONE (the default): AMS, as before. ANDROID: the same music
+   gestures leave as HID consumer buttons (play/pause, tracks, volume) when the phone has no AMS.
+   Notifications still need a companion app on Android; this switch does not turn them on. */
+enum { PHONE_OS_IPHONE, PHONE_OS_ANDROID, PHONE_OS_COUNT };
+void phone_set_os(int os);
+int phone_os(void);
+void phone_on_os(void (*cb)(int os)); /* the host keeps it, and the link follows */
+
+/* How the open music app is being driven, once the link is up. NONE until the host says. */
+enum { PHONE_MEDIA_NONE, PHONE_MEDIA_AMS, PHONE_MEDIA_HID };
+void phone_media(int kind);
 void phone_remote_open(lv_obj_t *scr);
 void phone_remote_close(void);
 bool phone_remote_button(int id);
