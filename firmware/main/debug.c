@@ -103,7 +103,9 @@ _Static_assert(sizeof(study_hdr_t) == 16, "study header");
 #define STUDY_PHOTO_MAX (128 * 1024)
 #define STUDY_NVS_MAX (sizeof(study_hdr_t) + 96u * 96u * 2u) /* text, or a 96² photo an older build left here */
 
-static struct { uint8_t *buf; int expect, got, kind, w, h; } rx;
+static int study_nvs_text(char *dst, int cap);
+static struct { uint8_t *buf; int expect, got, kind, w, h, slot, which, total, pct; } rx;
+static int view_slot = -1, view_text;
 
 static bool study_blob_ok(const study_hdr_t *hdr)
 {
@@ -128,10 +130,7 @@ static const esp_partition_t *study_part(void)
 
 static size_t study_photo_at(const esp_partition_t *p)
 {
-    size_t off;
-    if (!p || p->size < STUDY_PHOTO_MAX + 128 * 1024) return 0;
-    off = (p->size - STUDY_PHOTO_MAX) & ~(size_t)4095;
-    return off >= 128 * 1024 ? off : 0;
+    return p ? study_slot_off(p->size, 0) : 0; /* slot 0: where 1.2.0 kept its one photo */
 }
 
 static void study_nvs_drop(void)
@@ -143,17 +142,22 @@ static void study_nvs_drop(void)
     nvs_close(h);
 }
 
-static void study_photo_drop(void)
+static void study_slot_drop(int slot)
 {
     const esp_partition_t *p = study_part();
-    size_t off = study_photo_at(p);
-    if (off) esp_partition_erase_range(p, off, 4096); /* the header; the logs are at the front */
+    size_t off = p ? study_slot_off(p->size, slot) : 0;
+    if (off) esp_partition_erase_range(p, off, 4096); /* header only; the logs stay at the front */
+}
+
+static void study_photos_drop(void)
+{
+    for (int i = 0; i < STUDY_SLOTS; i++) study_slot_drop(i);
 }
 
 static void study_erase(void)
 {
     study_nvs_drop();
-    study_photo_drop();
+    study_photos_drop();
 }
 
 static bool study_save(int kind, const uint8_t *data, int len, int w, int h)
@@ -168,9 +172,9 @@ static bool study_save(int kind, const uint8_t *data, int len, int w, int h)
     if (len) memcpy(blob + sizeof *hdr, data, (size_t)len);
     if (kind == 2) {
         const esp_partition_t *p = study_part();
-        size_t off = study_photo_at(p), erase = (wr + 4095) & ~(size_t)4095;
+        size_t off = p ? study_slot_off(p->size, rx.slot) : 0, erase = (wr + 4095) & ~(size_t)4095;
         bool ok = false;
-        study_nvs_drop(); /* an old text in NVS would hide the photo */
+        /* text in NVS stays: a note and the album live together */
         if (p && off && erase <= STUDY_PHOTO_MAX &&
             esp_partition_erase_range(p, off, erase) == ESP_OK &&
             esp_partition_write(p, off, blob, wr) == ESP_OK)
@@ -187,7 +191,6 @@ static bool study_save(int kind, const uint8_t *data, int len, int w, int h)
             nvs_close(nv);
         }
         free(blob);
-        if (e == ESP_OK) study_photo_drop();
         return e == ESP_OK;
     }
 }
@@ -206,30 +209,109 @@ static void study_load_tail(void)
     free(blob);
 }
 
+static int slot_ok(int slot, study_hdr_t *hdr)
+{
+    const esp_partition_t *p = study_part();
+    size_t off = p ? study_slot_off(p->size, slot) : 0;
+    if (!off || esp_partition_read(p, off, hdr, sizeof *hdr) != ESP_OK) return 0;
+    return study_blob_ok(hdr) && hdr->kind == 2;
+}
+
+static int has_text(void)
+{
+    char b[4];
+    return study_nvs_text(b, sizeof b) > 0 || b[0];
+}
+
+static void show_slot(int slot)
+{
+    const esp_partition_t *p = study_part();
+    study_hdr_t hdr;
+    size_t off;
+    uint8_t *blob;
+    int nphotos = 0, which = 0;
+    if (!slot_ok(slot, &hdr) || !p) return;
+    off = study_slot_off(p->size, slot);
+    blob = malloc(hdr.len);
+    if (!blob || esp_partition_read(p, off + sizeof hdr, blob, hdr.len) != ESP_OK) { free(blob); return; }
+    for (int i = 0; i < STUDY_SLOTS; i++) {
+        study_hdr_t h;
+        if (!slot_ok(i, &h)) continue;
+        nphotos++;
+        if (i == slot) which = nphotos;
+    }
+    ui_lock();
+    study_image((uint16_t *)blob, hdr.w, hdr.h);
+    {
+        char c[32];
+        snprintf(c, sizeof c, "%d/%d", which, nphotos);
+        study_caption(c);
+    }
+    ui_unlock();
+    free(blob);
+    view_slot = slot;
+    view_text = 0;
+}
+
+static void show_text_page(void)
+{
+    char *buf = malloc(STUDY_TEXT_MAX + 1);
+    int n, photos = 0;
+    if (!buf) return;
+    n = study_nvs_text(buf, STUDY_TEXT_MAX + 1);
+    for (int i = 0; i < STUDY_SLOTS; i++) {
+        study_hdr_t h;
+        photos += slot_ok(i, &h);
+    }
+    ui_lock();
+    study_text(buf, (size_t)n);
+    study_caption(photos ? "текст" : "");
+    ui_unlock();
+    free(buf);
+    view_text = 1;
+}
+
+static void study_turn(int dir)
+{
+    int list[STUDY_SLOTS + 1], n = 0, cur = 0;
+    if (has_text()) list[n++] = -1;
+    for (int i = 0; i < STUDY_SLOTS; i++) {
+        study_hdr_t h;
+        if (slot_ok(i, &h)) list[n++] = i;
+    }
+    if (n < 2) return;
+    for (int i = 0; i < n; i++)
+        if ((view_text && list[i] < 0) || (!view_text && list[i] == view_slot)) cur = i;
+    cur = (cur + (dir >= 0 ? 1 : -1) + n) % n;
+    if (list[cur] < 0) show_text_page();
+    else show_slot(list[cur]);
+}
+
 static void study_load(void)
 {
     nvs_handle_t h;
     study_hdr_t hdr;
     size_t n = 0;
     uint8_t *blob;
-    if (nvs_open("keypet", NVS_READONLY, &h) != ESP_OK) { study_load_tail(); return; }
-    if (nvs_get_blob(h, "study", NULL, &n) != ESP_OK || n < sizeof hdr || n > STUDY_NVS_MAX) {
+    int showed = 0;
+    blob = NULL;
+    if (nvs_open("keypet", NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_blob(h, "study", NULL, &n) == ESP_OK && n >= sizeof hdr && n <= STUDY_NVS_MAX &&
+            (blob = malloc(n + 1)) && nvs_get_blob(h, "study", blob, &n) == ESP_OK) {
+            memcpy(&hdr, blob, sizeof hdr);
+            if (study_blob_ok(&hdr) && hdr.kind == 1 && sizeof hdr + hdr.len <= n) {
+                blob[sizeof hdr + hdr.len] = 0;
+                study_show(blob + sizeof hdr, &hdr);
+                view_text = 1;
+                showed = 1;
+            }
+            free(blob);
+        } else free(blob);
         nvs_close(h);
-        study_load_tail();
-        return;
     }
-    blob = malloc(n + 1);
-    if (!blob || nvs_get_blob(h, "study", blob, &n) != ESP_OK) { free(blob); nvs_close(h); study_load_tail(); return; }
-    nvs_close(h);
-    memcpy(&hdr, blob, sizeof hdr);
-    if (study_blob_ok(&hdr) && sizeof hdr + hdr.len <= n) {
-        blob[sizeof hdr + hdr.len] = 0;
-        study_show(blob + sizeof hdr, &hdr);
-        free(blob);
-        return;
-    }
-    free(blob);
-    study_load_tail();
+    if (showed) return;
+    for (int i = 0; i < STUDY_SLOTS; i++)
+        if (slot_ok(i, &hdr)) { show_slot(i); return; }
 }
 
 static int study_nvs_text(char *dst, int cap)
@@ -303,28 +385,73 @@ static void study_job_run(study_job_t *job)
 
 static void rx_drop(void) { free(rx.buf); rx = (typeof(rx)){0}; }
 
+static void study_progress_set(int pct)
+{
+    char c[48];
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    snprintf(c, sizeof c, "%d/%d · %d%%", rx.which, rx.total, pct);
+    ui_lock();
+    study_caption(c);
+    ui_unlock();
+}
+
 static void study_rx(char *s) /* "study ..." already stripped to the rest; answers @U */
 {
     while (*s == ' ') s++;
-    if (!strcmp(s, "clear")) {
+    if (!strcmp(s, "?")) {
+        char a[24];
+        snprintf(a, sizeof a, "@U slots %d\n", STUDY_SLOTS);
+        put(a);
+        return;
+    }
+    if (!strcmp(s, "clear") || !strncmp(s, "clear ", 6)) {
+        int photos = !strcmp(s, "clear") || !strcmp(s, "clear photos");
+        int text = !strcmp(s, "clear") || !strcmp(s, "clear text");
+        if (strcmp(s, "clear") && strcmp(s, "clear photos") && strcmp(s, "clear text")) { put("@U bad\n"); return; }
         rx_drop();
-        study_erase();
-        ui_lock(), study_clear(), ui_unlock();
+        if (text) study_nvs_drop();
+        if (photos) study_photos_drop();
+        if (!strcmp(s, "clear photos") && has_text()) show_text_page();
+        else if (!strcmp(s, "clear text")) {
+            int slot = -1;
+            for (int i = 0; i < STUDY_SLOTS; i++) {
+                study_hdr_t h;
+                if (slot_ok(i, &h)) { slot = i; break; }
+            }
+            if (slot >= 0) show_slot(slot);
+            else { ui_lock(); study_clear(); view_text = 0; view_slot = -1; ui_unlock(); }
+        } else { ui_lock(); study_clear(); view_text = 0; view_slot = -1; ui_unlock(); }
         put("@U ok\n");
         return;
     }
     if (*s == 'T' || *s == 'I') {
         rx_drop();
-        int len = 0, w = 0, h = 0;
+        int len = 0, w = 0, h = 0, slot = 0, which = 1, total = 1, gotf;
         if (*s == 'T') {
             len = atoi(s + 1);
             if (len < 0 || len > STUDY_TEXT_MAX) { put("@U bad\n"); return; }
             rx.kind = 1, rx.expect = len;
-        } else if (sscanf(s + 1, "%d %d", &w, &h) != 2 || w < 1 || h < 1 || w > STUDY_IMG || h > STUDY_IMG) {
+        } else if ((gotf = sscanf(s + 1, "%d %d %d %d %d", &w, &h, &slot, &which, &total)) < 2 ||
+                   w < 1 || h < 1 || w > STUDY_IMG || h > STUDY_IMG) {
             put("@U bad\n");
             return;
-        } else rx.kind = 2, rx.w = w, rx.h = h, rx.expect = w * h * 2;
+        } else {
+            if (gotf < 3) slot = 0;
+            if (slot < 0 || slot >= STUDY_SLOTS) { put("@U bad\n"); return; }
+            if (gotf < 5) which = 1, total = 1;
+            if (which < 1) which = 1;
+            if (total < which) total = which;
+            rx.kind = 2, rx.w = w, rx.h = h, rx.expect = w * h * 2;
+            rx.slot = slot, rx.which = which, rx.total = total, rx.pct = -1;
+        }
         if (rx.expect && !(rx.buf = calloc(1, (size_t)rx.expect + 16))) { rx_drop(); put("@U nomem\n"); return; }
+        if (rx.kind == 2) {
+            ui_lock();
+            if (!shell_where() || strcmp(shell_where(), "study")) shell_open("study");
+            ui_unlock();
+            study_progress_set(0);
+        }
         put("@U +\n");
         return;
     }
@@ -338,6 +465,10 @@ static void study_rx(char *s) /* "study ..." already stripped to the rest; answe
         n = study_take_chunk(s, rx.buf, rx.expect, &off);
         if (n < 0) { put("@U bad\n"); return; }
         if ((int)off + n > rx.got) rx.got = (int)off + n;
+        if (rx.kind == 2 && rx.expect > 0) {
+            int pct = rx.got * 100 / rx.expect;
+            if (pct != rx.pct) { rx.pct = pct; study_progress_set(pct); }
+        }
         char a[24];
         snprintf(a, sizeof a, "@U + %x\n", rx.got);
         put(a);
@@ -351,8 +482,12 @@ static void study_rx(char *s) /* "study ..." already stripped to the rest; answe
         ok = study_save(rx.kind, rx.buf, rx.expect, rx.w, rx.h);
         put(ok ? "@U ok\n" : "@U flash\n");
         if (!ok) { rx_drop(); return; }
-        hdr = (study_hdr_t){.kind = (uint8_t)rx.kind, .w = (uint16_t)rx.w, .h = (uint16_t)rx.h, .len = (uint32_t)rx.expect};
-        study_show(rx.buf, &hdr);
+        if (rx.kind == 2) show_slot(rx.slot);
+        else {
+            hdr = (study_hdr_t){.kind = (uint8_t)rx.kind, .w = (uint16_t)rx.w, .h = (uint16_t)rx.h, .len = (uint32_t)rx.expect};
+            study_show(rx.buf, &hdr);
+            view_text = 1;
+        }
         rx_drop();
         return;
     }
@@ -573,6 +708,7 @@ static void debug_task(void *arg)
     cfg.rx_buffer_size = 512;
     ble_lines = xQueueCreateWithCaps(8, 160, MALLOC_CAP_SPIRAM); /* internal RAM is the scarce one */
     hist_load();
+    study_on_swipe(study_turn);
     study_load();
     if (usb_serial_jtag_driver_install(&cfg) != ESP_OK) vTaskDelete(NULL);
     static char line[320]; /* a study chunk is ~80 bytes; longer than this is dropped, not parsed in half */

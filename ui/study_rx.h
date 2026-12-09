@@ -7,7 +7,14 @@
 
 /* s points at '+'. Writes at dst + offset. expect is the whole payload.
    Returns the decoded length, or -1. */
+#define STUDY_SLOTS 8
+#define STUDY_SLOT_BYTES (128 * 1024)
+
 int study_take_chunk(const char *s, uint8_t *dst, int expect, unsigned *off);
+
+/* Slot 0 is the last STUDY_SLOT_BYTES of the partition (the single photo of 1.2.0).
+   Higher slots sit further toward the start. 0 means "not a slot". */
+size_t study_slot_off(size_t part_size, int slot);
 
 /* A Gadgetbridge notification that starts with Учёба:/Учеба:/Study: (any case, spaces trimmed).
    The '+' form (Учёба+:) sets *append. Title rest and body are joined with a newline.

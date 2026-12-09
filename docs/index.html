@@ -76,6 +76,10 @@ label,.lbl{display:block;font-size:13px;color:var(--dim);margin:0 0 4px}
 input[type=text],input[type=url],select{width:100%;font:inherit;font-size:15px;color:var(--text);background:#0d0d0f;border:1px solid var(--line);border-radius:10px;padding:9px 12px;min-height:44px}
 input:focus,select:focus{border-color:var(--acc);outline:none}
 input[type=range]{width:100%;accent-color:var(--acc)}
+.queue{display:flex;gap:8px;flex-wrap:wrap}
+.queue figure{margin:0;width:84px;display:flex;flex-direction:column;gap:4px}
+.queue img{width:84px;height:84px;object-fit:cover;border-radius:10px;background:#000}
+.queue .mini{min-height:28px;padding:2px 6px;font-size:12px}
 .saved{color:var(--good);font-size:14px;opacity:0;transition:opacity .3s}
 .saved.show{opacity:1}
 
@@ -217,13 +221,17 @@ details p{margin:8px 0 0}
 
         <div class="card wide">
           <h3>Учёба</h3>
-          <p class="muted">Последний пункт меню на Пипе. Сначала подключите брелок кабелем или кнопкой «Без кабеля, по Bluetooth» (Chrome на Android тоже так умеет; система спросит «устройства поблизости» или, на старом Android, геолокацию). Фото само сожмётся и заполнит круглый экран. Длинный текст на экране листается. С телефона «Поделиться» → Pip кладёт сюда текст или фото: подключите Bluetooth и нажмите отправить. Последнее присланное остаётся в памяти брелока.</p>
+          <p class="muted">Последний пункт меню на Пипе. Сначала подключите брелок. Можно выбрать несколько фото, перетащить их сюда или прислать через «Поделиться». На брелоке они листаются влево и вправо. Текст конспекта при этом не стирается.</p>
           <textarea id="studyText" rows="4" maxlength="3000" placeholder="Текст конспекта" style="width:100%;background:var(--raised);color:var(--text);border:1px solid var(--line);border-radius:12px;padding:10px;font:16px var(--sans)"></textarea>
+          <div id="studyDrop" class="queue" style="margin-top:12px;min-height:8px;border:1px dashed var(--line);border-radius:12px;padding:8px"></div>
           <div class="row" style="margin-top:12px">
             <button class="main" id="studySendText">Отправить текст</button>
             <button class="main" id="studySendPhoto" hidden>Отправить фото</button>
-            <label class="main" style="display:inline-block;padding:10px 16px;border-radius:12px;background:var(--acc);color:#fff;cursor:pointer">Фото<input id="studyFile" type="file" accept="image/*" hidden></label>
-            <button id="studyClear">Стереть</button>
+            <label class="main" style="display:inline-block;padding:10px 16px;border-radius:12px;background:var(--acc);color:#fff;cursor:pointer">Фото<input id="studyFile" type="file" accept="image/*" multiple hidden></label>
+            <button id="studyCancel" hidden>Отмена</button>
+            <button id="studyRetry" hidden>Повторить</button>
+            <button id="studyClear">Стереть текст</button>
+            <button id="studyClearPhotos">Стереть фото</button>
             <span class="saved" id="studyState"></span>
           </div>
         </div>
@@ -511,8 +519,10 @@ async function studySend(line) {
   throw new Error(last);
 }
 const STUDY_SIDE = 233; /* ×2 on the keychain is the 466 disc. USB lines fit 192 raw bytes; BLE stays under a 185-byte MTU. */
-async function studyUpload(head, bytes) {
-  $('studyState').textContent = '0%'; $('studyState').classList.add('show');
+let cancelSend = false;
+async function studyUpload(head, bytes, onProgress) {
+  if (cancelSend) throw new Error('остановлено');
+  $('studyState').classList.add('show');
   try { await studySend(head); }
   catch (e) {
     if (head.startsWith('study I') && e.message === 'сбой пакета') throw new Error('Пип не принял размер фото. Обновите прошивку.');
@@ -520,11 +530,12 @@ async function studyUpload(head, bytes) {
   }
   const raw = ble ? 108 : 192;
   for (let off = 0; off < bytes.length; off += raw) {
+    if (cancelSend) throw new Error('остановлено');
     const n = Math.min(raw, bytes.length - off);
     let bin = '';
     for (let i = 0; i < n; i++) bin += String.fromCharCode(bytes[off + i]);
     await studySend(`study +${off.toString(16)} ${btoa(bin)}`);
-    $('studyState').textContent = `${Math.round((off + n) / bytes.length * 100)}%`;
+    if (onProgress) onProgress((off + n) / bytes.length);
   }
   await studySend('study .');
   $('studyState').textContent = 'на Пипе';
@@ -583,33 +594,99 @@ function loadImage(src) {
     im.src = src;
   });
 }
-let pendingPhoto = null;
-function stagePhoto(bytes) {
-  pendingPhoto = bytes;
-  $('studySendPhoto').hidden = false;
-  $('studyState').textContent = 'фото готово — подключите Пипа и нажмите «Отправить фото»';
+let album = []; /* {url, name} in send order */
+let resumeAt = 0;
+function renderAlbum() {
+  const box = $('studyDrop');
+  box.innerHTML = '';
+  album.forEach((item, i) => {
+    const fig = document.createElement('figure');
+    fig.innerHTML = `<img alt="" src="${item.url}"><div class="row"><button type="button" class="mini" data-mv="-1">↑</button><button type="button" class="mini" data-mv="1">↓</button><button type="button" class="mini" data-rm="1">×</button></div>`;
+    fig.querySelector('[data-mv="-1"]').onclick = () => { if (i) { [album[i - 1], album[i]] = [album[i], album[i - 1]]; renderAlbum(); } };
+    fig.querySelector('[data-mv="1"]').onclick = () => { if (i + 1 < album.length) { [album[i + 1], album[i]] = [album[i], album[i + 1]]; renderAlbum(); } };
+    fig.querySelector('[data-rm]').onclick = () => { URL.revokeObjectURL(item.url); album.splice(i, 1); renderAlbum(); };
+    fig.draggable = true;
+    fig.ondragstart = ev => ev.dataTransfer.setData('text/plain', String(i));
+    fig.ondragover = ev => ev.preventDefault();
+    fig.ondrop = ev => {
+      ev.preventDefault();
+      const from = +ev.dataTransfer.getData('text/plain');
+      if (Number.isNaN(from) || from === i) return;
+      const [moved] = album.splice(from, 1);
+      album.splice(i, 0, moved);
+      renderAlbum();
+    };
+    box.appendChild(fig);
+  });
+  $('studySendPhoto').hidden = !album.length;
+}
+function addFiles(list) {
+  for (const file of list || []) {
+    if (!file.type || !file.type.startsWith('image/')) continue;
+    album.push({url: URL.createObjectURL(file), name: file.name || 'фото'});
+  }
+  resumeAt = 0;
+  renderAlbum();
+  if (album.length) {
+    $('studyState').textContent = album.length === 1 ? '1 фото — нажмите «Отправить фото»' : `${album.length} фото — нажмите «Отправить фото»`;
+    $('studyState').classList.add('show');
+  }
+}
+async function studySlots() {
+  try {
+    const ans = await studySend('study ?');
+    const m = /^slots (\d+)$/.exec(ans);
+    return m ? +m[1] : 1;
+  } catch (e) { return 1; }
+}
+async function sendAlbum(from) {
+  if (!album.length) throw new Error('нет фото');
+  const slots = await studySlots();
+  let list = album;
+  if (list.length > slots) {
+    $('studyState').textContent = `Пип хранит ${slots} фото. Лишние ${list.length - slots} не отправлю.`;
+    $('studyState').classList.add('show');
+    list = list.slice(0, slots);
+  }
+  cancelSend = false;
+  $('studyCancel').hidden = false;
+  $('studyRetry').hidden = true;
+  for (let i = from; i < list.length; i++) {
+    resumeAt = i;
+    const img = await loadImage(list[i].url);
+    const bytes = photoBytes(img);
+    await studyUpload(`study I ${STUDY_SIDE} ${STUDY_SIDE} ${i} ${i + 1} ${list.length}`, bytes, frac => {
+      const pct = Math.round(frac * 100);
+      const all = Math.round((i + frac) / list.length * 100);
+      $('studyState').textContent = `Фото ${i + 1} из ${list.length}, ${pct}% · всего ${all}%`;
+      $('studyState').classList.add('show');
+    });
+  }
+  resumeAt = 0;
+  $('studyCancel').hidden = true;
+  $('studyState').textContent = 'на Пипе';
   $('studyState').classList.add('show');
 }
-$('studyFile').onchange = async e => {
-  const file = e.target.files && e.target.files[0];
-  e.target.value = '';
-  if (!file) return;
-  try {
-    const url = URL.createObjectURL(file);
-    try { await studyUpload(`study I ${STUDY_SIDE} ${STUDY_SIDE}`, photoBytes(await loadImage(url))); }
-    finally { URL.revokeObjectURL(url); }
-  } catch (err) { $('studyState').textContent = err.message; $('studyState').classList.add('show'); }
-};
+$('studyFile').onchange = e => { addFiles(e.target.files); e.target.value = ''; };
+$('studyDrop').ondragover = e => e.preventDefault();
+$('studyDrop').ondrop = e => { e.preventDefault(); addFiles(e.dataTransfer.files); };
 $('studySendPhoto').onclick = async () => {
-  try {
-    if (!pendingPhoto) throw new Error('нет фото');
-    await studyUpload(`study I ${STUDY_SIDE} ${STUDY_SIDE}`, pendingPhoto);
-    pendingPhoto = null;
-    $('studySendPhoto').hidden = true;
-  } catch (e) { $('studyState').textContent = e.message; $('studyState').classList.add('show'); }
+  try { await sendAlbum(resumeAt); }
+  catch (e) {
+    $('studyCancel').hidden = true;
+    if (e.message === 'остановлено') { $('studyState').textContent = 'остановлено'; $('studyRetry').hidden = false; }
+    else { $('studyState').textContent = e.message; $('studyRetry').hidden = false; }
+    $('studyState').classList.add('show');
+  }
 };
+$('studyCancel').onclick = () => { cancelSend = true; };
+$('studyRetry').onclick = () => $('studySendPhoto').click();
 $('studyClear').onclick = async () => {
-  try { await studySend('study clear'); pendingPhoto = null; $('studySendPhoto').hidden = true; $('studyState').textContent = 'стёрто'; $('studyState').classList.add('show'); }
+  try { await studySend('study clear text'); $('studyState').textContent = 'текст стёрт'; $('studyState').classList.add('show'); }
+  catch (e) { $('studyState').textContent = e.message; $('studyState').classList.add('show'); }
+};
+$('studyClearPhotos').onclick = async () => {
+  try { await studySend('study clear photos'); album.forEach(i => URL.revokeObjectURL(i.url)); album = []; renderAlbum(); $('studyState').textContent = 'фото стёрты'; $('studyState').classList.add('show'); }
   catch (e) { $('studyState').textContent = e.message; $('studyState').classList.add('show'); }
 };
 /* a share from the Android gallery lands in the Учёба card; sending still needs a tap (Web Bluetooth) */
@@ -617,28 +694,26 @@ async function takeShare() {
   if (!('caches' in window)) return;
   const cache = await caches.open('pip-share');
   const noteUrl = new URL('shared-note', document.baseURI).href;
-  const fileUrl = new URL('shared-file', document.baseURI).href;
   const note = await cache.match(noteUrl);
-  const file = await cache.match(fileUrl);
-  if (!note && !file) return;
+  const countUrl = new URL('shared-count', document.baseURI).href;
+  const countRes = await cache.match(countUrl);
+  const count = countRes ? +(await countRes.text()) : 0;
+  if (!note && !count) return;
   if (note) {
     const t = (await note.text()).trim();
     if (t) $('studyText').value = t.slice(0, 3000);
     await cache.delete(noteUrl);
   }
-  if (file) {
-    const blob = await file.blob();
-    const type = file.headers.get('Content-Type') || blob.type || '';
-    await cache.delete(fileUrl);
-    if (type.startsWith('image/')) {
-      const url = URL.createObjectURL(blob);
-      try { stagePhoto(photoBytes(await loadImage(url))); }
-      finally { URL.revokeObjectURL(url); }
-    } else {
-      const t = (await blob.text()).trim();
-      if (t) $('studyText').value = t.slice(0, 3000);
-    }
+  const shared = [];
+  for (let i = 0; i < count; i++) {
+    const hit = await cache.match(new URL('shared-file-' + i, document.baseURI).href);
+    if (!hit) continue;
+    const blob = await hit.blob();
+    shared.push(new File([blob], 'фото-' + (i + 1), {type: hit.headers.get('Content-Type') || blob.type || 'image/jpeg'}));
+    await cache.delete(new URL('shared-file-' + i, document.baseURI).href);
   }
+  await cache.delete(countUrl);
+  if (shared.length) addFiles(shared);
   document.querySelector('#tabs button[data-tab="settings"]').click();
   if (!$('studyState').textContent) {
     $('studyState').textContent = 'Из «Поделиться». Подключите Пипа и нажмите отправить.';

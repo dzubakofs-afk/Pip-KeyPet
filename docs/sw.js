@@ -1,5 +1,5 @@
 /* Panel shell. index.html is network-first so a new page arrives; firmware files are never stored. */
-const SHELL = 'pip-shell-v1';
+const SHELL = 'pip-shell-v2';
 const SHARE = 'pip-share';
 const SHELL_URLS = [
   './index.html',
@@ -54,11 +54,11 @@ async function handleShare(request) {
     if (typeof v === 'string' && v.trim()) bits.push(v.trim());
   }
   const files = form.getAll('file').filter(f => f && typeof f.arrayBuffer === 'function' && f.size);
-  let image = null;
+  const images = [];
   for (const f of files) {
     const type = f.type || '';
-    if (!image && type.startsWith('image/')) image = f;
-    else if (type.startsWith('text/') || (!type && !image)) {
+    if (type.startsWith('image/')) images.push(f);
+    else if (type.startsWith('text/') || !type) {
       try {
         const t = (await f.text()).trim();
         if (t) bits.push(t);
@@ -67,10 +67,17 @@ async function handleShare(request) {
   }
   await cache.delete(noteUrl);
   await cache.delete(fileUrl);
+  const prev = await cache.match(new URL('shared-count', self.registration.scope).href);
+  const nprev = prev ? +(await prev.text()) : 0;
+  for (let i = 0; i < nprev; i++) await cache.delete(new URL('shared-file-' + i, self.registration.scope).href);
   if (bits.length) await cache.put(noteUrl, new Response(bits.join('\n').slice(0, 3000), {headers: {'Content-Type': 'text/plain;charset=utf-8'}}));
-  if (image) {
-    await cache.put(fileUrl, new Response(await image.arrayBuffer(), {headers: {'Content-Type': image.type || 'image/jpeg'}}));
+  for (let i = 0; i < images.length; i++) {
+    const f = images[i];
+    const buf = await f.arrayBuffer();
+    const type = f.type || 'image/jpeg';
+    await cache.put(new URL('shared-file-' + i, self.registration.scope).href, new Response(buf, {headers: {'Content-Type': type}}));
   }
+  await cache.put(new URL('shared-count', self.registration.scope).href, new Response(String(images.length)));
   return Response.redirect(new URL('./?shared=1', self.registration.scope).href, 303);
 }
 

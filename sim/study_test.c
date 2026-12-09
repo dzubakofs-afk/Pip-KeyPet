@@ -104,6 +104,18 @@ int main(void)
         n = study_from_notify("Telegram", "обычное", dst, sizeof dst, &add);
         CHECK(n < 0, "not a study note (%d)", n);
     }
+    {
+        size_t part = 0x17E0000, prev = 0;
+        CHECK(study_slot_off(part, 0) == part - 128 * 1024, "slot 0 is the old single-photo tail");
+        CHECK(study_slot_off(part, 7) == part - 8 * 128 * 1024, "slot 7");
+        CHECK(study_slot_off(part, 8) == 0 && study_slot_off(part, -1) == 0, "slot range");
+        for (int i = 0; i < 8; i++) {
+            size_t off = study_slot_off(part, i);
+            CHECK(off >= 128 * 1024, "slot %d touches the logs at %zu", i, off);
+            if (i) CHECK(off + 128 * 1024 == prev, "slot %d is not flush with the next", i);
+            prev = off;
+        }
+    }
     puts("study_test ok");
     return 0;
 }

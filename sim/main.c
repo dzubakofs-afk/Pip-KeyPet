@@ -141,6 +141,7 @@ static void run_event(const char *ev)
             }
         shell_open("study");
         study_image(px, n, n);
+        study_caption("2/8");
         free(px);
     } else if (ev[0] == 'o') shell_open(ev + 1);
     else if (ev[0] == 'B') { /* pressed, and let go now or after B<s> seconds */

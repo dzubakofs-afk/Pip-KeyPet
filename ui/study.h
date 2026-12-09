@@ -13,3 +13,5 @@ void study_close(void);
 void study_clear(void);
 void study_text(const char *utf8, size_t n);                 /* a copy; n may omit the trailing 0 */
 void study_image(const uint16_t *rgb565_le, int w, int h);   /* a copy, drawn twice as large, bilinear */
+void study_caption(const char *s);                           /* "2/3" or "3/5 · 43%", empty hides it */
+void study_on_swipe(void (*fn)(int dir));                    /* left = +1, right = -1; not the menu swipe */

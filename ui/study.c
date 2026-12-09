@@ -1,5 +1,6 @@
 #include "study.h"
 #include "theme.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -38,7 +39,28 @@ static struct {
     char *text;
     lv_draw_buf_t *img;
     lv_obj_t *scr;
+    lv_obj_t *cap;
 } st;
+
+static char cap[48];
+static void (*on_swipe)(int dir);
+
+static void gesture(lv_event_t *e)
+{
+    lv_dir_t d;
+    (void)e;
+    if (!on_swipe) return;
+    d = lv_indev_get_gesture_dir(lv_indev_active());
+    if (d == LV_DIR_LEFT) on_swipe(1);
+    else if (d == LV_DIR_RIGHT) on_swipe(-1);
+}
+
+static void paint_cap(lv_obj_t *scr)
+{
+    st.cap = reading(scr, cap[0] ? cap : " ", th->text);
+    if (!cap[0]) lv_obj_add_flag(st.cap, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_align(st.cap, LV_ALIGN_BOTTOM_MID, 0, -36);
+}
 
 static void wipe(void)
 {
@@ -54,6 +76,7 @@ static void paint(lv_obj_t *scr)
         lv_image_set_src(im, st.img);
         lv_obj_center(im);
         th_header(scr, "учёба", 40); /* on top of a full-disc photo */
+        paint_cap(scr);
         return;
     }
     th_header(scr, "учёба", 40);
@@ -69,10 +92,12 @@ static void paint(lv_obj_t *scr)
         lv_obj_t *lab = reading(box, st.text, th->text);
         lv_obj_set_width(lab, 280);
         lv_label_set_long_mode(lab, LV_LABEL_LONG_WRAP);
+        paint_cap(scr);
         return;
     }
     lv_obj_t *l = reading(scr, "Пришлите текст или фото\nиз панели на телефоне", th->dim);
     lv_obj_align(l, LV_ALIGN_CENTER, 0, 10);
+    paint_cap(scr);
 }
 
 static void redraw(void)
@@ -127,10 +152,22 @@ void study_image(const uint16_t *rgb565_le, int w, int h)
     redraw();
 }
 
+void study_caption(const char *s)
+{
+    snprintf(cap, sizeof cap, "%s", s ? s : "");
+    if (!st.cap) return;
+    lv_label_set_text(st.cap, cap[0] ? cap : " ");
+    if (cap[0]) lv_obj_remove_flag(st.cap, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(st.cap, LV_OBJ_FLAG_HIDDEN);
+}
+
+void study_on_swipe(void (*fn)(int dir)) { on_swipe = fn; }
+
 void study_open(lv_obj_t *scr)
 {
     st.scr = scr;
+    lv_obj_add_event_cb(scr, gesture, LV_EVENT_GESTURE, NULL);
     paint(scr);
 }
 
-void study_close(void) { st.scr = NULL; }
+void study_close(void) { st.scr = NULL; st.cap = NULL; }

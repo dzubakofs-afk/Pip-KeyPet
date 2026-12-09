@@ -39,6 +39,16 @@ int study_take_chunk(const char *s, uint8_t *dst, int expect, unsigned *off_out)
     return n;
 }
 
+size_t study_slot_off(size_t part_size, int slot)
+{
+    size_t bytes, off;
+    if (slot < 0 || slot >= STUDY_SLOTS) return 0;
+    bytes = (size_t)(slot + 1) * STUDY_SLOT_BYTES;
+    if (part_size < bytes + 128 * 1024) return 0;
+    off = (part_size - bytes) & ~(size_t)4095;
+    return off >= 128 * 1024 ? off : 0;
+}
+
 static const char *skip_sp(const char *s)
 {
     if (!s) return "";
