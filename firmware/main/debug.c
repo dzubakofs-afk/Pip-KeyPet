@@ -16,6 +16,7 @@
 #include "esp_heap_caps.h"
 #include "esp_partition.h"
 #include "esp_timer.h"
+#include "nvs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -93,8 +94,9 @@ void debug_line(char *line)
     if (ble_lines) xQueueSend(ble_lines, l, 0);
 }
 
-/* ---------- «Учёба»: a text or a 96×96 photo, in the storage partition past the battery log ---------- */
-#define STUDY_AT (96 * 1024)
+/* ---------- «Учёба»: kept in NVS, not in the storage partition ----------
+   storage is typed spiffs (faces and sounds, once something mounts it) and already holds the mood ring
+   and the battery log at the front. Erasing it from this task also stalled the only loop that prints @S. */
 typedef struct { char magic[4]; uint8_t kind; uint8_t pad; uint16_t w, h; uint32_t len; } study_hdr_t;
 _Static_assert(sizeof(study_hdr_t) == 16, "study header");
 
@@ -117,47 +119,104 @@ static int b64dec(const char *s, uint8_t *out, int cap)
     return n;
 }
 
-static const esp_partition_t *study_part(void)
+static bool study_blob_ok(const study_hdr_t *hdr)
 {
-    return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "storage");
+    if (memcmp(hdr->magic, "Stu1", 4)) return false;
+    if (hdr->kind == 1) return hdr->len <= STUDY_TEXT_MAX;
+    if (hdr->kind == 2) return hdr->w >= 1 && hdr->w <= STUDY_IMG && hdr->h >= 1 && hdr->h <= STUDY_IMG && hdr->len == (uint32_t)hdr->w * hdr->h * 2;
+    return false;
+}
+
+static void study_show(const uint8_t *b, const study_hdr_t *hdr)
+{
+    ui_lock();
+    if (hdr->kind == 1) study_text((char *)b, hdr->len);
+    else study_image((uint16_t *)b, hdr->w, hdr->h);
+    ui_unlock();
 }
 
 static void study_erase(void)
 {
-    const esp_partition_t *p = study_part();
-    if (p && STUDY_AT + 4096 <= p->size) esp_partition_erase_range(p, STUDY_AT, 4096);
+    nvs_handle_t h;
+    const esp_partition_t *p;
+    size_t off;
+    if (nvs_open("keypet", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_erase_key(h, "study");
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "storage");
+    off = p ? (p->size - 24 * 1024) & ~(size_t)4095 : 0;
+    if (p && off >= 128 * 1024) esp_partition_erase_range(p, off, 4096); /* drop the photo header, leave the logs */
 }
 
 static bool study_save(int kind, const uint8_t *data, int len, int w, int h)
 {
-    const esp_partition_t *p = study_part();
-    if (!p) return false;
-    study_hdr_t hdr = {.kind = (uint8_t)kind, .w = (uint16_t)w, .h = (uint16_t)h, .len = (uint32_t)len};
-    memcpy(hdr.magic, "Stu1", 4);
-    int total = (int)sizeof hdr + ((len + 15) & ~15), erase = (total + 4095) & ~4095;
-    if (STUDY_AT + erase > p->size) return false;
-    if (esp_partition_erase_range(p, STUDY_AT, erase) != ESP_OK) return false;
-    if (esp_partition_write(p, STUDY_AT, &hdr, sizeof hdr) != ESP_OK) return false;
-    int wr = (len + 15) & ~15; /* flash writes are happier on 16-byte lengths; the buffer has the slack */
-    return !len || esp_partition_write(p, STUDY_AT + sizeof hdr, data, wr) == ESP_OK;
+    size_t n = sizeof(study_hdr_t) + (size_t)len, wr = (n + 15) & ~15u;
+    uint8_t *blob = calloc(1, wr);
+    nvs_handle_t nv;
+    esp_err_t e;
+    if (!blob) return false;
+    study_hdr_t *hdr = (study_hdr_t *)blob;
+    *hdr = (study_hdr_t){.kind = (uint8_t)kind, .w = (uint16_t)w, .h = (uint16_t)h, .len = (uint32_t)len};
+    memcpy(hdr->magic, "Stu1", 4);
+    if (len) memcpy(blob + sizeof *hdr, data, (size_t)len);
+    e = nvs_open("keypet", NVS_READWRITE, &nv);
+    if (e == ESP_OK) {
+        e = nvs_set_blob(nv, "study", blob, n);
+        if (e == ESP_OK) e = nvs_commit(nv);
+        nvs_close(nv);
+    }
+    /* a photo does not fit next to the bonds: the last 24 KB of storage, past the logs (they end near 80 KB) */
+    if (e != ESP_OK) {
+        const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "storage");
+        size_t off = p ? (p->size - 24 * 1024) & ~(size_t)4095 : 0;
+        if (p && wr <= 24 * 1024 && off >= 128 * 1024 && esp_partition_erase_range(p, off, 24 * 1024) == ESP_OK &&
+            esp_partition_write(p, off, blob, wr) == ESP_OK)
+            e = ESP_OK;
+    }
+    free(blob);
+    return e == ESP_OK;
+}
+
+static void study_load_tail(void)
+{
+    const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "storage");
+    study_hdr_t hdr;
+    size_t off = p ? (p->size - 24 * 1024) & ~(size_t)4095 : 0;
+    uint8_t *blob;
+    if (!p || off < 128 * 1024 || esp_partition_read(p, off, &hdr, sizeof hdr) != ESP_OK || !study_blob_ok(&hdr)) return;
+    blob = malloc(hdr.len + 1);
+    if (!blob || esp_partition_read(p, off + sizeof hdr, blob, hdr.len) != ESP_OK) { free(blob); return; }
+    blob[hdr.len] = 0;
+    study_show(blob, &hdr);
+    free(blob);
 }
 
 static void study_load(void)
 {
-    const esp_partition_t *p = study_part();
+    nvs_handle_t h;
     study_hdr_t hdr;
-    if (!p || esp_partition_read(p, STUDY_AT, &hdr, sizeof hdr) != ESP_OK || memcmp(hdr.magic, "Stu1", 4)) return;
-    if (hdr.kind == 1 && hdr.len > STUDY_TEXT_MAX) return;
-    if (hdr.kind == 2 && (hdr.w > STUDY_IMG || hdr.h > STUDY_IMG || hdr.len != (uint32_t)hdr.w * hdr.h * 2)) return;
-    if (hdr.kind != 1 && hdr.kind != 2) return;
-    uint8_t *b = malloc(hdr.len + 1);
-    if (!b || esp_partition_read(p, STUDY_AT + sizeof hdr, b, hdr.len) != ESP_OK) { free(b); return; }
-    b[hdr.len] = 0;
-    ui_lock();
-    if (hdr.kind == 1) study_text((char *)b, hdr.len);
-    else study_image((uint16_t *)b, hdr.w, hdr.h);
-    ui_unlock();
-    free(b);
+    size_t n = 0;
+    uint8_t *blob;
+    if (nvs_open("keypet", NVS_READONLY, &h) != ESP_OK) { study_load_tail(); return; }
+    if (nvs_get_blob(h, "study", NULL, &n) != ESP_OK || n < sizeof hdr || n > sizeof hdr + STUDY_IMG * STUDY_IMG * 2) {
+        nvs_close(h);
+        study_load_tail();
+        return;
+    }
+    blob = malloc(n + 1);
+    if (!blob || nvs_get_blob(h, "study", blob, &n) != ESP_OK) { free(blob); nvs_close(h); study_load_tail(); return; }
+    nvs_close(h);
+    memcpy(&hdr, blob, sizeof hdr);
+    if (study_blob_ok(&hdr) && sizeof hdr + hdr.len <= n) {
+        blob[sizeof hdr + hdr.len] = 0;
+        study_show(blob + sizeof hdr, &hdr);
+        free(blob);
+        return;
+    }
+    free(blob);
+    study_load_tail();
 }
 
 static void rx_drop(void) { free(rx.buf); rx = (typeof(rx)){0}; }
@@ -200,16 +259,16 @@ static void study_rx(char *s) /* "study ..." already stripped to the rest; answe
         return;
     }
     if (*s == '.') {
+        study_hdr_t hdr;
+        bool ok;
         if (!rx.buf || rx.got != rx.expect) { put("@U short\n"); return; }
-        bool ok = study_save(rx.kind, rx.buf, rx.expect, rx.w, rx.h);
-        if (ok) {
-            ui_lock();
-            if (rx.kind == 1) study_text((char *)rx.buf, (size_t)rx.expect);
-            else study_image((uint16_t *)rx.buf, rx.w, rx.h);
-            ui_unlock();
-        }
-        rx_drop();
+        /* answer first: this task is also the one that prints @S, and painting waits for LVGL */
+        ok = study_save(rx.kind, rx.buf, rx.expect, rx.w, rx.h);
         put(ok ? "@U ok\n" : "@U flash\n");
+        if (!ok) { rx_drop(); return; }
+        hdr = (study_hdr_t){.kind = (uint8_t)rx.kind, .w = (uint16_t)rx.w, .h = (uint16_t)rx.h, .len = (uint32_t)rx.expect};
+        study_show(rx.buf, &hdr);
+        rx_drop();
         return;
     }
     put("@U bad\n");
@@ -431,15 +490,18 @@ static void debug_task(void *arg)
     hist_load();
     study_load();
     if (usb_serial_jtag_driver_install(&cfg) != ESP_OK) vTaskDelete(NULL);
-    static char line[200];
+    static char line[320]; /* a study chunk is ~80 bytes; longer than this is dropped, not parsed in half */
     int len = 0;
     int64_t next_status = 0, next_hist = 0;
     for (;;) {
         uint8_t buf[64];
         int r = usb_serial_jtag_read_bytes(buf, sizeof buf, pdMS_TO_TICKS(50));
         for (int i = 0; i < r; i++) {
-            if (buf[i] == '\n') line[len] = 0, command(line), len = 0;
-            else if (len < (int)sizeof line - 1) line[len++] = (char)buf[i];
+            if (buf[i] == '\n') {
+                if (len < (int)sizeof line) line[len] = 0, command(line);
+                len = 0;
+            } else if (len < (int)sizeof line - 1) line[len++] = (char)buf[i];
+            else len = (int)sizeof line; /* overflow: skip the rest of the line */
         }
         char bl[160];
         while (xQueueReceive(ble_lines, bl, 0)) command(bl);
@@ -453,4 +515,4 @@ static void debug_task(void *arg)
     }
 }
 
-void debug_start(void) { xTaskCreate(debug_task, "debug", 4096, NULL, 3, NULL); }
+void debug_start(void) { xTaskCreate(debug_task, "debug", 8192, NULL, 3, NULL); } /* was 4096: painting «Учёба» from here overflowed it and @S stopped */

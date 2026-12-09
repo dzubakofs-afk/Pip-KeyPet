@@ -183,29 +183,69 @@ const send = c => {
   btq = btq.then(() => bt.writeValueWithoutResponse(data)).catch(() => {});
   return btq;
 };
-/* the cable straight from the browser (Web Serial): no bridge needed, the page can be a plain file */
-$('usb').onclick = async () => {
+/* the cable straight from the browser (Web Serial): no bridge needed, the page can be a plain file.
+   Drop RTS before DTR. Windows applies one line at a time, and DTR=0/RTS=1 resets the USB-Serial-JTAG. */
+async function releaseLines(p) {
+  try { await p.setSignals({requestToSend: false}); } catch (e) {}
+  try { await p.setSignals({dataTerminalReady: false}); } catch (e) {}
+}
+async function openUsb(p) {
+  usb = p;
   try {
-    usb = await navigator.serial.requestPort({filters: [{usbVendorId: 0x303a}]});
-    await usb.open({baudRate: 115200});
-    try { await usb.setSignals({dataTerminalReady: false, requestToSend: false}); } catch (e) {}
-    $('via').textContent = 'USB';
-    (async () => {
-      const dec = new TextDecoder(), r = usb.readable.getReader();
-      let acc = '';
-      try {
-        for (;;) {
-          const {value, done} = await r.read();
-          if (done) break;
-          acc += dec.decode(value, {stream: true});
-          let i;
-          while ((i = acc.indexOf('\n')) >= 0) { onLine(acc.slice(0, i).replace(/\r$/, '')); acc = acc.slice(i + 1); }
-        }
-      } catch (e) { $('via').textContent = 'USB отключён'; }
-    })();
-    setTimeout(() => { send('names'); send('tune'); }, 800);
-  } catch (e) { if (e.name !== 'NotFoundError') $('via').textContent = 'USB: ' + e.message; }
+    await p.open({baudRate: 115200});
+    await releaseLines(p);
+  } catch (e) { usb = null; throw e; }
+  $('via').textContent = 'USB';
+  const mine = p;
+  (async () => {
+    const dec = new TextDecoder();
+    let acc = '';
+    try {
+      while (usb === mine && mine.readable) {
+        const r = mine.readable.getReader();
+        try {
+          for (;;) {
+            const {value, done} = await r.read();
+            if (done) break;
+            acc += dec.decode(value, {stream: true});
+            let i;
+            while ((i = acc.indexOf('\n')) >= 0) { onLine(acc.slice(0, i).replace(/\r$/, '')); acc = acc.slice(i + 1); }
+          }
+        } finally { try { r.releaseLock(); } catch (e) {} }
+      }
+    } catch (e) { if (usb === mine) { usb = null; $('via').textContent = 'USB отключён'; } }
+  })();
+  setTimeout(() => { if (usb === mine) { send('names'); send('tune'); } }, 800);
+}
+async function takeGranted(p) {
+  if (!p || usb) return;
+  let info = {};
+  try { info = p.getInfo(); } catch (e) { return; }
+  if (info.usbVendorId !== 0x303a) return;
+  const granted = await navigator.serial.getPorts();
+  const match = granted.find(g => g === p) || granted.find(g => {
+    const i = g.getInfo();
+    return i.usbVendorId === 0x303a && i.usbProductId === info.usbProductId;
+  });
+  if (!match || usb) return;
+  try { await openUsb(match); }
+  catch (e) {
+    await new Promise(r => setTimeout(r, 700));
+    if (!usb) await openUsb(match);
+  }
+}
+$('usb').onclick = async () => {
+  try { await openUsb(await navigator.serial.requestPort({filters: [{usbVendorId: 0x303a}]})); }
+  catch (e) { if (e.name !== 'NotFoundError') $('via').textContent = 'USB: ' + e.message; }
 };
+if ('serial' in navigator) {
+  navigator.serial.addEventListener('disconnect', e => {
+    if (!usb || e.target !== usb) return;
+    usb = null;
+    $('via').textContent = 'Кабель отключён';
+  });
+  navigator.serial.addEventListener('connect', e => { takeGranted(e.target).catch(() => {}); });
+}
 $('bt').onclick = async () => {
   try {
     const dev = await navigator.bluetooth.requestDevice({filters: [{name: 'Pip'}, {namePrefix: 'Bangle.js'}], optionalServices: [SVC]});

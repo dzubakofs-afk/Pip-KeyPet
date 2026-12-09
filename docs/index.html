@@ -322,14 +322,24 @@ $('fwinfo').textContent = fw ? `В панели прошивка ${fw.version} �
 
 /* ---------- the link: a USB serial port (Web Serial) or Bluetooth ---------- */
 let port = null, reader = null, ble = null, bleq = Promise.resolve(), alive = 0, cfg = null;
+let flashing = false, pendingPort = null, reopening = false;
+/* Windows usbser applies the two modem lines one at a time, and Chrome's open() leaves both asserted.
+   DTR=0 while RTS=1 is the USB-Serial-JTAG hard reset (the same pair esptool uses). Drop RTS first. */
+async function releaseLines(p) {
+  try { await p.setSignals({requestToSend: false}); } catch (e) {}
+  try { await p.setSignals({dataTerminalReady: false}); } catch (e) {}
+}
 const enc = new TextEncoder();
 async function send(c) {
   if (port && port.writable) { const w = port.writable.getWriter(); await w.write(enc.encode(c + '\n')); w.releaseLock(); }
   else if (ble) { bleq = bleq.then(() => ble.writeValueWithoutResponse(enc.encode(c + '\n'))).catch(() => {}); return bleq; }
 }
 function onLine(l) {
+  alive = Date.now(); /* any line, including @U while a study upload is in flight */
+  if (port && $('state').textContent.startsWith('Пип не отвечает')) state('По кабелю', true);
+  else if (ble && $('state').textContent.startsWith('Пип не отвечает')) state('По Bluetooth', true);
+  try {
   if (l.startsWith('@S ')) {
-    alive = Date.now();
     const s = JSON.parse(l.slice(3));
     $('mood').textContent = s.m;
     $('bat').textContent = s.bat >= 0 ? `${s.bat}%${s.ch ? ' · заряжается' : ''}` : '—';
@@ -348,6 +358,7 @@ function onLine(l) {
       batRows = null;
     } else batRows.push(l.slice(3));
   }
+  } catch (e) { /* a broken status line must not stop the reader, or @S looks dead */ }
 }
 async function readLoop() {
   const dec = new TextDecoder();
@@ -369,11 +380,13 @@ async function readLoop() {
 }
 async function openPort(p) {
   port = p;
-  await port.open({baudRate: 115200});
-  try { await port.setSignals({dataTerminalReady: false, requestToSend: false}); } catch (e) {}
+  alive = 0;
+  try {
+    await port.open({baudRate: 115200});
+    await releaseLines(port); /* RTS off while DTR is still on, then DTR off: never DTR=0/RTS=1 */
+  } catch (e) { port = null; throw e; }
   readLoop();
   state('По кабелю', true);
-  /* opening the port may reset the keychain: ask until it answers (it boots in ~4 s) */
   cfg = null;
   const ask = setInterval(() => { if (cfg || !port) clearInterval(ask); else send('config'); }, 1000);
 }
@@ -383,8 +396,42 @@ async function closePort() {
   port = null;
   try { if (reader) await reader.cancel(); } catch (e) {}
   await new Promise(r => setTimeout(r, 100));
+  await releaseLines(p); /* same order, so closing the handle cannot drop DTR while RTS is still high */
   try { await p.close(); } catch (e) {}
   return p;
+}
+async function takeGranted(p) {
+  if (!p || flashing || port || reopening) return;
+  let info = {};
+  try { info = p.getInfo(); } catch (e) { return; }
+  if (info.usbVendorId !== 0x303a) return;
+  const granted = await navigator.serial.getPorts();
+  const match = granted.find(g => g === p) || granted.find(g => {
+    const i = g.getInfo();
+    return i.usbVendorId === 0x303a && i.usbProductId === info.usbProductId;
+  });
+  if (!match || port || flashing) return;
+  reopening = true;
+  try { await openPort(match); }
+  catch (e) {
+    await new Promise(r => setTimeout(r, 700));
+    if (!port && !flashing) await openPort(match);
+  } finally { reopening = false; }
+}
+if ('serial' in navigator) {
+  navigator.serial.addEventListener('disconnect', e => {
+    if (!port || e.target !== port) return;
+    const dying = reader;
+    port = null;
+    reader = null;
+    alive = 0;
+    if (dying) dying.cancel().catch(() => {});
+    if (!flashing) state('Кабель отключён', false);
+  });
+  navigator.serial.addEventListener('connect', e => {
+    if (flashing) { pendingPort = e.target; return; }
+    takeGranted(e.target).catch(() => {});
+  });
 }
 function state(text, on) { $('state').textContent = text; document.body.classList.toggle('linked', on); }
 $('usb').onclick = async () => {
@@ -461,11 +508,18 @@ function expectU() {
 }
 async function studySend(line) {
   if (!port && !ble) throw new Error('сначала подключите Пипа');
-  const p = expectU();
-  await send(line);
-  const ans = await p;
-  if (ans === 'bad' || ans === 'short' || ans === 'nomem' || ans === 'flash') throw new Error(ans);
-  return ans;
+  const words = {bad: 'сбой пакета', short: 'пришло не всё', nomem: 'нет памяти', flash: 'не сохранилось'};
+  let last = 'Пип не ответил';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const p = expectU();
+      await send(line);
+      const ans = await p;
+      if (words[ans]) throw new Error(words[ans]);
+      return ans;
+    } catch (e) { last = e.message || last; }
+  }
+  throw new Error(last);
 }
 async function studyUpload(head, bytes) {
   $('studyState').textContent = '0%'; $('studyState').classList.add('show');
@@ -548,6 +602,7 @@ $('flash').onclick = async () => {
     $('flashState').textContent = 'Связываюсь с Пипом...';
     for (let t = 0; !cfg && t < 60; t++) await new Promise(r => setTimeout(r, 100));
     if (cfg) { await send('update'); await new Promise(r => setTimeout(r, 600)); }
+    flashing = true; /* esptool resets the chip on purpose; don't steal the port when it re-enumerates */
     const p = await closePort();
     const transport = new Transport(p, true);
     const loader = new ESPLoader({transport, baudrate: 921600, terminal: {clean() {}, writeLine() {}, write() {}}});
@@ -573,11 +628,15 @@ $('flash').onclick = async () => {
     await transport.setRTS(false);
     await transport.disconnect();
     $('prog').style.width = '100%';
-    $('flashState').textContent = 'Готово! Пип перезагружается. Через несколько секунд нажми «Подключить по кабелю», чтобы настроить его.';
+    $('flashState').textContent = 'Готово! Пип перезагружается, панель подключится сама.';
     state('Не подключён', false);
   } catch (e) {
     $('flashState').textContent = 'Не получилось: ' + (e.message || e) + '. Загляни в «Не получается?» ниже.';
   }
+  flashing = false;
+  const again = pendingPort;
+  pendingPort = null;
+  if (again) setTimeout(() => takeGranted(again).catch(() => {}), 400);
   $('flash').disabled = false;
 };
 </script>
