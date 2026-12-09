@@ -699,9 +699,11 @@ void shell_button(int id)
 
 static void from_pip(int dir)
 {
-    show_menu(sh.style == MENU_HONEYCOMB ? LV_SCREEN_LOAD_ANIM_FADE_IN
-              : dir < 0                  ? LV_SCREEN_LOAD_ANIM_MOVE_LEFT
-                                         : LV_SCREEN_LOAD_ANIM_MOVE_RIGHT);
+    if (dir > 0) { /* finger moving right: Music. Bottom button (and a left flick on the empty player) comes back. */
+        shell_open("music");
+        return;
+    }
+    show_menu(sh.style == MENU_HONEYCOMB ? LV_SCREEN_LOAD_ANIM_FADE_IN : LV_SCREEN_LOAD_ANIM_MOVE_LEFT);
 }
 
 void shell_time(int64_t unix_s, int tz_min)

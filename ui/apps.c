@@ -2185,6 +2185,7 @@ const app_t apps[] = {
     {.id = "remote", .name = "Пульт", .icon = ICON_REMOTE, .color = 0x5E5CE6, .open = phone_remote_open, .close = phone_remote_close,
      .button = phone_remote_button,
      .button_up = phone_remote_button_up, .imu = phone_remote_imu, .gyro = phone_remote_gyro, .awake = true},
+    /* 15th and last menu row (the six games below are not in the menu) */
     {.id = "study", .name = "Учёба", .icon = ICON_STUDY, .color = 0x64D2FF, .open = study_open, .close = study_close,
      .vertical = true, .awake = true},
     /* the games, listed by "games" and not in the menu */

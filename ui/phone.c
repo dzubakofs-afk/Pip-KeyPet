@@ -816,10 +816,18 @@ static void mu_volume_step(bool up)
 
 static void mu_input(lv_event_t *e)
 {
-    if (!mu.pc && ph.link != PHONE_ON) return;
     lv_event_code_t code = lv_event_get_code(e);
     lv_point_t p;
     lv_indev_get_point(lv_indev_active(), &p);
+    if (!mu.pc && ph.link != PHONE_ON) {
+        /* opened from the eyes with no phone yet: the opposite flick goes back to them */
+        if (code == LV_EVENT_PRESSED) mu.press = p;
+        else if (code == LV_EVENT_RELEASED) {
+            int dx = p.x - mu.press.x, dy = p.y - mu.press.y;
+            if (dx < -90 && abs(dy) < abs(dx) / 2) shell_home();
+        }
+        return;
+    }
     if (code == LV_EVENT_PRESSED) {
         mu.press = p, mu.drag_y = p.y;
     } else if (code == LV_EVENT_PRESSING) {
@@ -848,7 +856,13 @@ void phone_music_open(lv_obj_t *scr)
     ph.app = "music";
     mu.scr = scr, mu.title = NULL, mu.vol_fill = NULL, mu.vol_until = 0, mu.shown[0] = 1;
     mu.pc = ph.host == HOST_ON && (ph.link != PHONE_ON || !ph.mu_phone);
-    if (!mu.pc && ph.link != PHONE_ON) { offline(scr, ICON_MUSIC, "музыка"); return; }
+    if (!mu.pc && ph.link != PHONE_ON) { /* a left flick on this screen goes back to the eyes (mu_input) */
+        offline(scr, ICON_MUSIC, "музыка");
+        lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(scr, mu_input, LV_EVENT_PRESSED, NULL);
+        lv_obj_add_event_cb(scr, mu_input, LV_EVENT_RELEASED, NULL);
+        return;
+    }
     mu.head = th_header(scr, "", 40);
     /* the title big; a long one runs */
     const lv_font_t *big = th->title ? th->title : th->body;

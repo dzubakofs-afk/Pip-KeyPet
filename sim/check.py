@@ -218,6 +218,11 @@ flick0 = "0.5:d360,240 0.6:m300,240 0.7:m200,240 0.75:u"
 flick = "0.01:H0 " + flick0  # Тишина (hidden in the Style app) keeps the honeycomb tests
 _, st = run(flick, 1.2)
 ok &= check("quick flick on Pip -> menu (not petting)", st["screen"] == "menu" and st["reaction"] != "pet", st)
+flick_right = "0.5:d80,240 0.6:m160,240 0.7:m280,240 0.75:u"  # finger moving right
+_, st = run("0.01:H0 " + flick_right, 1.2)
+ok &= check("flick right on Pip -> music (not petting)", st["screen"] == "music" and st["reaction"] != "pet", st)
+_, st = run("0.01:H0 " + flick_right + " 1.2:d320,240 1.3:m180,240 1.4:m70,240 1.45:u", 1.8)
+ok &= check("flick left on empty music -> back to Pip", st["screen"] == "pip", st)
 _, st = run(flick + " 1.2:d233,233 1.25:u", 1.8)
 ok &= check("honeycomb: tap the middle icon -> clock", st["screen"] == "clock", st)
 _, st = run(flick + " 1.2:d171,125 1.25:u", 1.8)

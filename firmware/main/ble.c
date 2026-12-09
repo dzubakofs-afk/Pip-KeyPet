@@ -31,6 +31,7 @@
 #include "services/gatt/ble_svc_gatt.h"
 #include "shell.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
 #include <time.h>
@@ -87,6 +88,7 @@ static void key(uint8_t bits);
 static void key_hold(uint8_t bits);
 static void host_take(uint16_t conn);
 static void android_ready(void);
+static void gb_music(const char *n);
 static uint16_t pair_conn = BLE_HS_CONN_HANDLE_NONE; /* the connection the numeric comparison is for */
 
 static void ui(void (*fn)(void *), void *arg) /* run UI code under the LVGL lock */
@@ -258,6 +260,9 @@ static void command(int cmd, uint32_t uid)
                                           [PHONE_NEXT] = 0x08, [PHONE_PREV] = 0x10};
             key_hold(bit[cmd]);
         }
+        /* Gadgetbridge, if it is listening: the same press, so Yandex Music gets a MediaSession event too */
+        gb_music(cmd == PHONE_PLAY_PAUSE ? "playpause" : cmd == PHONE_NEXT ? "next" : cmd == PHONE_PREV ? "previous"
+                                                                               : cmd == PHONE_VOL_UP ? "volumeup" : "volumedown");
         break;
     case PHONE_PAIR_OK:
     case PHONE_PAIR_CANCEL:
@@ -510,8 +515,231 @@ static int hid_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
 }
 
 static int dbg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg);
-static ble_uuid128_t DBG, DBG_RX, DBG_TX;
-static uint16_t dbg_tx;
+static ble_uuid128_t DBG, DBG_RX, DBG_TX, NUS, NUS_RX, NUS_TX;
+static uint16_t dbg_tx, nus_tx, gb_conn = BLE_HS_CONN_HANDLE_NONE;
+
+/* Gadgetbridge speaks Espruino's Nordic UART and a line "\x10GB({...})\n". It names the characteristic
+   it writes 6e400002 "TX" and the one it subscribes to 6e400003 "RX" — opposite the watch's point of view. */
+static int nus_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg);
+static void gb_feed(const uint8_t *d, int n);
+
+static void gb_send(const char *s)
+{
+    if (gb_conn == BLE_HS_CONN_HANDLE_NONE || !nus_tx || !s) return;
+    ble_gatts_notify_custom(gb_conn, nus_tx, ble_hs_mbuf_from_flat(s, strlen(s)));
+}
+
+static void gb_music(const char *n)
+{
+    char line[64];
+    /* the char before '\n' is dropped by Gadgetbridge (it strips a CR): the line must end with \r\n */
+    snprintf(line, sizeof line, "\x10GB({\"t\":\"music\",\"n\":\"%s\"})\r\n", n);
+    gb_send(line);
+}
+
+static const char *json_key(const char *json, const char *key)
+{
+    char pat[24];
+    snprintf(pat, sizeof pat, "\"%s\"", key);
+    const char *p = json;
+    while ((p = strstr(p, pat))) {
+        p += strlen(pat);
+        while (*p == ' ') p++;
+        if (*p == ':') {
+            while (*++p == ' ') {}
+            return p;
+        }
+    }
+    return NULL;
+}
+
+static int json_int(const char *json, const char *key, int *out)
+{
+    const char *p = json_key(json, key);
+    if (!p) return 0;
+    *out = atoi(p);
+    return 1;
+}
+
+static void utf8_put(char *dst, int *n, int cap, unsigned cp)
+{
+    if (cp < 0x80) {
+        if (*n < cap - 1) dst[(*n)++] = (char)cp;
+    } else if (cp < 0x800) {
+        if (*n < cap - 2) dst[(*n)++] = (char)(0xC0 | cp >> 6), dst[(*n)++] = (char)(0x80 | (cp & 0x3F));
+    } else {
+        if (*n < cap - 3) dst[(*n)++] = (char)(0xE0 | cp >> 12), dst[(*n)++] = (char)(0x80 | (cp >> 6 & 0x3F)), dst[(*n)++] = (char)(0x80 | (cp & 0x3F));
+    }
+}
+
+static int hexv(int c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; }
+
+/* A JSON string or Espruino atob("...") into UTF-8. Gadgetbridge writes Cyrillic as \uXXXX. */
+static void json_str(const char *p, char *dst, int cap)
+{
+    int n = 0;
+    if (!p || cap < 1) return;
+    dst[0] = 0;
+    if (!strncmp(p, "atob(\"", 6)) p += 6; /* the bytes are already the text; copy until the quote */
+    else if (*p != '"') return;
+    else p++;
+    while (*p && *p != '"' && n < cap - 1) {
+        unsigned cp;
+        if (*p != '\\') { dst[n++] = *p++; continue; }
+        p++;
+        if (*p == 'u') {
+            int h = 0, i, v;
+            for (i = 1; i <= 4 && (v = hexv(p[i])) >= 0; i++) h = h << 4 | v;
+            if (i != 5) break;
+            cp = (unsigned)h, p += 5;
+        } else if (*p == 'x') {
+            int a = hexv(p[1]), b = hexv(p[2]);
+            if (a < 0 || b < 0) break;
+            cp = (unsigned)(a << 4 | b), p += 3;
+        } else if (*p == 'n') cp = '\n', p++;
+        else if (*p == 't') cp = '\t', p++;
+        else cp = (unsigned char)*p++;
+        if (cp >= 0x80) utf8_put(dst, &n, cap, cp);
+        else if (n < cap - 1) dst[n++] = (char)cp;
+    }
+    dst[n] = 0;
+}
+
+static struct { char title[64], artist[48]; int dur; float pos; bool playing, has; } gbmu;
+static struct { uint32_t id; char app[24], title[80], text[200]; int end; } gbnote;
+
+static void ui_gb_track(void *a)
+{
+    (void)a;
+    phone_link(PHONE_ON, 0); /* already on: this does not rebuild the screen */
+    phone_track(gbmu.has ? gbmu.title : NULL, gbmu.artist, gbmu.dur, gbmu.pos, gbmu.playing);
+}
+static void ui_gb_note(void *a)
+{
+    (void)a;
+    time_t now = time(NULL);
+    struct tm t;
+    localtime_r(&now, &t);
+    phone_note(gbnote.id, gbnote.app, gbnote.title[0] ? gbnote.title : gbnote.app, gbnote.text, t.tm_hour, t.tm_min, false);
+}
+static void ui_gb_gone(void *a)
+{
+    (void)a;
+    phone_note_gone(gbnote.id);
+}
+static void ui_gb_call(void *a)
+{
+    (void)a;
+    if (gbnote.end) phone_call(0, NULL, NULL);
+    else phone_call(1, gbnote.title[0] ? gbnote.title : "Звонок", gbnote.app[0] ? gbnote.app : "входящий");
+}
+
+static void gb_apply(const char *json)
+{
+    const char *tp = json_key(json, "t");
+    char kind[16];
+    json_str(tp, kind, sizeof kind);
+    if (!strcmp(kind, "musicinfo")) {
+        if (b.rc) return; /* the iPhone's AMS already fills this screen */
+        json_str(json_key(json, "track"), gbmu.title, sizeof gbmu.title);
+        json_str(json_key(json, "artist"), gbmu.artist, sizeof gbmu.artist);
+        if (!gbmu.artist[0]) json_str(json_key(json, "album"), gbmu.artist, sizeof gbmu.artist);
+        int dur = gbmu.dur;
+        if (json_int(json, "dur", &dur)) gbmu.dur = dur;
+        gbmu.has = gbmu.title[0] || gbmu.artist[0];
+        ui(ui_gb_track, NULL);
+    } else if (!strcmp(kind, "musicstate")) {
+        if (b.rc) return;
+        char st[12];
+        json_str(json_key(json, "state"), st, sizeof st);
+        if (st[0]) gbmu.playing = !strcmp(st, "play");
+        int pos = 0;
+        if (json_int(json, "position", &pos)) gbmu.pos = (float)pos;
+        if (!gbmu.has && (gbmu.playing || st[0])) snprintf(gbmu.title, sizeof gbmu.title, "музыка"), gbmu.has = true;
+        ui(ui_gb_track, NULL);
+    } else if (!strcmp(kind, "notify") && !b.ns) {
+        int id = 0;
+        json_int(json, "id", &id);
+        gbnote.id = (uint32_t)id;
+        json_str(json_key(json, "src"), gbnote.app, sizeof gbnote.app);
+        json_str(json_key(json, "title"), gbnote.title, sizeof gbnote.title);
+        if (!gbnote.title[0]) json_str(json_key(json, "subject"), gbnote.title, sizeof gbnote.title);
+        json_str(json_key(json, "body"), gbnote.text, sizeof gbnote.text);
+        ui(ui_gb_note, NULL);
+    } else if (!strcmp(kind, "notify-") && !b.ns) {
+        int id = 0;
+        json_int(json, "id", &id);
+        gbnote.id = (uint32_t)id;
+        ui(ui_gb_gone, NULL);
+    } else if (!strcmp(kind, "call") && !b.ns) {
+        char cmd[16];
+        json_str(json_key(json, "cmd"), cmd, sizeof cmd);
+        json_str(json_key(json, "name"), gbnote.title, sizeof gbnote.title);
+        json_str(json_key(json, "number"), gbnote.app, sizeof gbnote.app);
+        gbnote.end = !strcmp(cmd, "end") || !strcmp(cmd, "reject");
+        ui(ui_gb_call, NULL);
+    }
+}
+
+static void gb_time(const char *s)
+{
+    const char *p = strstr(s, "setTime(");
+    if (!p) return;
+    long ts = atol(p + 8);
+    int zone = tz_min;
+    const char *z = strstr(s, "setTimeZone(");
+    if (z) zone = (int)(atof(z + 12) * 60.0);
+    if (ts > 1600000000L) {
+        struct timeval tv = {.tv_sec = ts};
+        settimeofday(&tv, NULL);
+        tz_min = zone;
+        ESP_LOGI(TAG, "time from Gadgetbridge: %ld, UTC%+d min", ts, zone);
+    }
+}
+
+static void gb_line(char *s)
+{
+    int n = (int)strlen(s);
+    while (n && (s[n - 1] == '\r' || s[n - 1] == ' ')) s[--n] = 0;
+    if (n >= 8 && (unsigned char)s[0] == 0x10 && !strncmp(s + 1, "setTime(", 8)) gb_time(s + 1);
+    else if (n >= 6 && (unsigned char)s[0] == 0x10 && !strncmp(s + 1, "GB(", 3) && s[n - 1] == ')') {
+        s[n - 1] = 0;
+        gb_apply(s + 4);
+    }
+}
+
+static char gb_buf[800];
+static int gb_len;
+
+static void gb_feed(const uint8_t *d, int n)
+{
+    for (int i = 0; i < n; i++) {
+        if (d[i] == '\n') {
+            gb_buf[gb_len] = 0;
+            gb_line(gb_buf);
+            gb_len = 0;
+        } else if (gb_len < (int)sizeof gb_buf - 1) gb_buf[gb_len++] = (char)d[i];
+        else gb_len = 0; /* a line that does not fit is not a message we handle */
+    }
+}
+
+static void gb_hello(void)
+{
+    gb_send("\x10GB({\"t\":\"ver\",\"fw\":\"1.2.0\",\"hw\":\"Pip\"})\r\n");
+}
+
+static int nus_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)attr;
+    (void)arg;
+    if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) return 0;
+    uint8_t d[240];
+    uint16_t n = 0;
+    ble_hs_mbuf_to_flat(ctxt->om, d, sizeof d, &n);
+    gb_conn = conn;
+    gb_feed(d, n);
+    return 0;
+}
 
 #define HOST_INPUT(id, handle) /* an input report of the computer's service, with its reference (id, input) */             \
     {.uuid = BLE_UUID16_DECLARE(0x2A4D), .access_cb = hid_access, .arg = HOST_REPORT(id), .val_handle = &handle,            \
@@ -552,6 +780,12 @@ static const struct ble_gatt_svc_def services[] = {
          HOST_INPUT(3, media_handle),
          {.uuid = BLE_UUID16_DECLARE(0x2A4C), .access_cb = hid_access, .arg = HOST_REPORT(1), .flags = BLE_GATT_CHR_F_WRITE_NO_RSP},
          {.uuid = BLE_UUID16_DECLARE(0x2A4E), .access_cb = hid_access, .arg = HOST_REPORT(1), .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE_NO_RSP},
+         {0}}},
+    /* appended: Nordic UART for Gadgetbridge. New handles only, so an iPhone's cached ones stay put. */
+    {.type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = &NUS.u,
+     .characteristics = (struct ble_gatt_chr_def[]){
+         {.uuid = &NUS_RX.u, .access_cb = nus_access, .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP},
+         {.uuid = &NUS_TX.u, .access_cb = nus_access, .val_handle = &nus_tx, .flags = BLE_GATT_CHR_F_NOTIFY},
          {0}}},
     {0},
 };
@@ -716,7 +950,9 @@ static void claim_phone(struct ble_npl_event *ev) { (void)ev; if (pending != BLE
 static void decide(uint16_t c, int cat)
 {
     bool slot = c == b.conn || !b.connected;
-    if (cat > 1 || (cat != 1 && !slot)) { /* anything that is not a phone: a Mac calls itself a "media player" (0x0280) */
+    /* Only an explicit computer (Mac: appearance 0x0280, category > 1). A second link that does not
+       say — Gadgetbridge on the same Android — must not become the mouse. */
+    if (cat > 1) {
         if (c == b.conn) b = (typeof(b)){.own_addr = b.own_addr, .conn = BLE_HS_CONN_HANDLE_NONE}, ui(ui_link_off, NULL);
         host_take(c);
         return;
@@ -855,6 +1091,7 @@ static int gap_event(struct ble_gap_event *e, void *arg)
         advertise();
         break;
     case BLE_GAP_EVENT_DISCONNECT:
+        if (e->disconnect.conn.conn_handle == gb_conn) gb_conn = BLE_HS_CONN_HANDLE_NONE, gb_len = 0;
         if (e->disconnect.conn.conn_handle == dbg_conn) {
             dbg_conn = BLE_HS_CONN_HANDLE_NONE;
             ESP_LOGI(TAG, "debug page left");
@@ -923,6 +1160,12 @@ static int gap_event(struct ble_gap_event *e, void *arg)
         else if (h == b.eu) ams_update(d, n);
         break;
     }
+    case BLE_GAP_EVENT_SUBSCRIBE:
+        if (e->subscribe.attr_handle == nus_tx) {
+            if (e->subscribe.cur_notify) gb_conn = e->subscribe.conn_handle, gb_hello();
+            else if (gb_conn == e->subscribe.conn_handle) gb_conn = BLE_HS_CONN_HANDLE_NONE;
+        }
+        break;
     }
     return 0;
 }
@@ -992,9 +1235,18 @@ static void advertise(void)
                                   3, 0x03, 0x12, 0x18,    /* services: HID */
                                   3, 0x19, 0xC1, 0x03,    /* appearance: keyboard */
                                   4, 0x09, 'P', 'i', 'p'}; /* name */
-    ble_gap_adv_set_data(adv, sizeof adv);
-    if (phone_os() == PHONE_OS_ANDROID) ble_gap_adv_rsp_set_data(adv, 0); /* no ANCS solicitation: a plain HID keyboard */
-    else {
+    if (phone_os() == PHONE_OS_ANDROID) {
+        /* Gadgetbridge's scan filter is the Nordic UART UUID, and the name must match Bangle\.js.*.
+           iPhone mode keeps the bytes above and the GAP name Pip. */
+        uint8_t a[29] = {2, 0x01, 0x06, 3, 0x03, 0x12, 0x18, 3, 0x19, 0xC1, 0x03, 17, 0x07};
+        memcpy(a + 13, NUS.value, 16);
+        static const uint8_t name[] = {11, 0x09, 'B', 'a', 'n', 'g', 'l', 'e', '.', 'j', 's'};
+        ble_svc_gap_device_name_set("Bangle.js");
+        ble_gap_adv_set_data(a, sizeof a);
+        ble_gap_adv_rsp_set_data(name, sizeof name);
+    } else {
+        ble_svc_gap_device_name_set("Pip");
+        ble_gap_adv_set_data(adv, sizeof adv);
         uint8_t rsp[18] = {17, 0x15}; /* service solicitation: ANCS. iPhone mode only, the bytes it has always had */
         memcpy(rsp + 2, ANCS.value, 16);
         ble_gap_adv_rsp_set_data(rsp, sizeof rsp);
@@ -1007,7 +1259,7 @@ static void advertise(void)
 
 /* Bump when the services table changes: phones and computers bonded to the old one are told once (Service Changed, on
    their next connection) to look at our services again instead of trusting the handles they cached. */
-#define GATT_LAYOUT 2 /* 2: the computer's service gained the keyboard and media reports */
+#define GATT_LAYOUT 3 /* 3: Nordic UART appended after the computer's HID service */
 
 static void gatt_layout_check(void)
 {
@@ -1062,6 +1314,9 @@ void ble_start(void)
     uuid(&DBG, "50495044-4247-4B45-5950-455400000001");
     uuid(&DBG_RX, "50495044-4247-4B45-5950-455400000002");
     uuid(&DBG_TX, "50495044-4247-4B45-5950-455400000003");
+    uuid(&NUS, "6e400001-b5a3-f393-e0a9-e50e24dcca9e");
+    uuid(&NUS_RX, "6e400002-b5a3-f393-e0a9-e50e24dcca9e"); /* Gadgetbridge writes here */
+    uuid(&NUS_TX, "6e400003-b5a3-f393-e0a9-e50e24dcca9e"); /* we notify; Gadgetbridge calls this RX */
     if (nimble_port_init() != ESP_OK) { ESP_LOGE(TAG, "NimBLE did not start"); return; }
     ble_npl_callout_init(&again, nimble_port_get_dflt_eventq(), look_again, NULL);
     ble_npl_callout_init(&claim, nimble_port_get_dflt_eventq(), claim_phone, NULL);
