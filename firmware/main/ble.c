@@ -89,6 +89,8 @@ static void key_hold(uint8_t bits);
 static void host_take(uint16_t conn);
 static void android_ready(void);
 static void gb_music(const char *n);
+static void gb_notify_act(uint32_t id, const char *n);
+static void gb_call_act(const char *n);
 static uint16_t pair_conn = BLE_HS_CONN_HANDLE_NONE; /* the connection the numeric comparison is for */
 
 static void ui(void (*fn)(void *), void *arg) /* run UI code under the LVGL lock */
@@ -246,9 +248,9 @@ static void command(int cmd, uint32_t uid)
 {
     static const uint8_t remote[] = {[PHONE_PLAY_PAUSE] = 2, [PHONE_NEXT] = 3, [PHONE_PREV] = 4, [PHONE_VOL_UP] = 5, [PHONE_VOL_DOWN] = 6};
     switch (cmd) {
-    case PHONE_NOTE_DISMISS: ancs_action(uid, 1); break;
-    case PHONE_CALL_ANSWER: ancs_action(uid, 0); break;
-    case PHONE_CALL_DECLINE: ancs_action(uid, 1); break;
+    case PHONE_NOTE_DISMISS: ancs_action(uid, 1); gb_notify_act(uid, "DISMISS"); break;
+    case PHONE_CALL_ANSWER: ancs_action(uid, 0); gb_call_act("ACCEPT"); break;
+    case PHONE_CALL_DECLINE: ancs_action(uid, 1); gb_call_act("REJECT"); break;
     case PHONE_PLAY_PAUSE:
     case PHONE_NEXT:
     case PHONE_PREV:
@@ -518,22 +520,46 @@ static int dbg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
 static ble_uuid128_t DBG, DBG_RX, DBG_TX, NUS, NUS_RX, NUS_TX;
 static uint16_t dbg_tx, nus_tx, gb_conn = BLE_HS_CONN_HANDLE_NONE;
 
-/* Gadgetbridge speaks Espruino's Nordic UART and a line "\x10GB({...})\n". It names the characteristic
-   it writes 6e400002 "TX" and the one it subscribes to 6e400003 "RX" — opposite the watch's point of view. */
+/* Gadgetbridge speaks Espruino's Nordic UART. Phone -> watch is "\x10GB({...})\n". Watch -> phone must be
+   plain JSON starting with '{': handleUartRxLine ignores anything else. It also drops the char before '\n',
+   so every line we send ends with \r\n. It writes 6e400002 and subscribes to 6e400003. */
 static int nus_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg);
 static void gb_feed(const uint8_t *d, int n);
 
-static void gb_send(const char *s)
+static void gb_send(const char *s) /* chunked to the link MTU: a notify bigger than that is dropped */
 {
-    if (gb_conn == BLE_HS_CONN_HANDLE_NONE || !nus_tx || !s) return;
-    ble_gatts_notify_custom(gb_conn, nus_tx, ble_hs_mbuf_from_flat(s, strlen(s)));
+    uint16_t c = gb_conn;
+    if (c == BLE_HS_CONN_HANDLE_NONE || !nus_tx || !s) return;
+    int n = (int)strlen(s), mtu = ble_att_mtu(c) - 3;
+    if (mtu < 20) mtu = 20;
+    for (int at = 0; at < n;) {
+        int k = n - at < mtu ? n - at : mtu;
+        struct os_mbuf *om = ble_hs_mbuf_from_flat(s + at, (uint16_t)k);
+        int rc = om ? ble_gatts_notify_custom(c, nus_tx, om) : BLE_HS_ENOMEM;
+        if (rc == BLE_HS_ENOMEM || rc == BLE_HS_EBUSY) { vTaskDelay(pdMS_TO_TICKS(5)); continue; }
+        if (rc) return;
+        at += k;
+    }
 }
 
-static void gb_music(const char *n)
+static void gb_music(const char *n) /* n: play pause playpause next previous volumeup volumedown forward rewind */
 {
     char line[64];
-    /* the char before '\n' is dropped by Gadgetbridge (it strips a CR): the line must end with \r\n */
-    snprintf(line, sizeof line, "\x10GB({\"t\":\"music\",\"n\":\"%s\"})\r\n", n);
+    snprintf(line, sizeof line, "{\"t\":\"music\",\"n\":\"%s\"}\r\n", n);
+    gb_send(line);
+}
+
+static void gb_notify_act(uint32_t id, const char *n) /* DISMISS, OPEN, MUTE */
+{
+    char line[64];
+    snprintf(line, sizeof line, "{\"t\":\"notify\",\"id\":%u,\"n\":\"%s\"}\r\n", (unsigned)id, n);
+    gb_send(line);
+}
+
+static void gb_call_act(const char *n) /* ACCEPT, REJECT, END, IGNORE */
+{
+    char line[48];
+    snprintf(line, sizeof line, "{\"t\":\"call\",\"n\":\"%s\"}\r\n", n);
     gb_send(line);
 }
 
@@ -725,7 +751,12 @@ static void gb_feed(const uint8_t *d, int n)
 
 static void gb_hello(void)
 {
-    gb_send("\x10GB({\"t\":\"ver\",\"fw\":\"1.2.0\",\"hw\":\"Pip\"})\r\n");
+    bool ch = false;
+    int pct = shell_battery_level(&ch);
+    char line[72];
+    gb_send("{\"t\":\"ver\",\"fw\":\"1.2.0\",\"hw\":\"Pip\"}\r\n");
+    snprintf(line, sizeof line, "{\"t\":\"status\",\"bat\":%d,\"chg\":%d}\r\n", pct < 0 ? 0 : pct, ch ? 1 : 0);
+    gb_send(line);
 }
 
 static int nus_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg)

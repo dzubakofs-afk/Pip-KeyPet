@@ -130,7 +130,7 @@ InfiniTime/PineTime — бинарные сервисы и тот же филь�
 - Скан-фильтр — только Nordic UART `6e400001-b5a3-f393-e0a9-e50e24dcca9e`, не имя.
 - Имя после скана должно совпасть с `Bangle\.js.*|Pixl\.js.*|Puck\.js.*|MDBT42Q.*|Espruino.*`.
 - Телефон пишет в `6e400002`, уведомления читает с `6e400003` (в коде GB они названы наоборот).
-- Строка к часам: `\x10GB({...})\n`. Разбор ответа GB отрезает символ перед `\n` (ожидает `\r`), поэтому Пип отвечает `\r\n`.
+- Телефон → часы: `\x10GB({...})\n`. Часы → телефон: голый JSON с `{` и концом `\r\n` (GB игнорирует строку не с `{` и съедает символ перед `\n`). Кнопки: `{"t":"music","n":"next"}`. Снять уведомление: `{"t":"notify","id":…,"n":"DISMISS"}`. Звонок: `{"t":"call","n":"ACCEPT"}` или `REJECT`. Батарея: `{"t":"status","bat":…,"chg":0|1}`.
 - `musicinfo`: artist, album, track, dur. `musicstate`: state (`play`/`pause`/`stop`), position (секунды). Экран «Музыка» тот же, что у AMS: позиция тикает сама между приходами `musicstate`.
 - `notify` / `notify-`, `call` с cmd `incoming`/`end`/`reject` идут в те же `phone_note` / `phone_call`, если нет ANCS.
 - `setTime(unix);E.setTimeZone(часы)` ставит часы.
