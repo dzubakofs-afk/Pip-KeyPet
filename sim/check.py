@@ -294,6 +294,8 @@ _, st = run("0.05:H1 0:a0,0,1 34:a0,0.6,0.8", 36)
 ok &= check("asleep: picked up (turned) wakes him", st["display"] == "1", st)
 _, st = run("0.05:H1 0.3:ostudy", 36)
 ok &= check("учёба holds him awake", (st["display"], st["screen"]) == ("1", "study"), st)
+r = subprocess.run([os.path.join(os.path.dirname(sim), "study_test")], capture_output=True, text=True)
+ok &= check("учёба: кириллица, 47/48/49/100/3000 байт и фото 96×96, оба формата пакета (study_test)", r.returncode == 0 and "study_test ok" in r.stdout, (r.stdout + r.stderr).strip())
 img, st = run("0.3:Z", 40); img = img.convert("RGB")
 ok &= check("updating: the notice stays lit until the reset", st["display"] == "1" and img.getpixel((233, 140)) == (0, 0, 0) and max(img.crop((120, 170, 346, 210)).getdata()) > (200, 200, 200), st)
 for t in range(4):

@@ -3,7 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#09090a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
 <title>Пип — панель</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
@@ -144,6 +149,7 @@ details p{margin:8px 0 0}
       <div class="connect">
         <button class="main" id="usb">Подключить по кабелю</button>
         <button id="ble">Без кабеля, по Bluetooth</button>
+        <button id="install" hidden>Установить на телефон</button>
       </div>
     </div>
 
@@ -153,7 +159,7 @@ details p{margin:8px 0 0}
       <button data-tab="dev">Для разработчиков</button>
     </nav>
 
-    <footer>Работает в Chrome и Edge. Ничего не устанавливается: страница говорит с брелоком прямо из браузера.
+    <footer>Работает в Chrome и Edge. На телефоне панель ставится на домашний экран (кнопка ниже или меню Chrome). С компьютера по кабелю всё в этой же вкладке.
       <a href="https://github.com/NovikovVisuals/Pip-KeyPet" target="_blank" rel="noopener">Исходный код</a></footer>
   </aside>
 
@@ -236,10 +242,11 @@ details p{margin:8px 0 0}
 
         <div class="card wide">
           <h3>Учёба</h3>
-          <p class="muted">Последний пункт меню на Пипе. Сначала подключите брелок кабелем или кнопкой «Без кабеля, по Bluetooth» (Chrome на Android тоже так умеет). Фото само сожмётся до 96×96. Длинный текст на экране листается. Последнее присланное остаётся в памяти брелока.</p>
+          <p class="muted">Последний пункт меню на Пипе. Сначала подключите брелок кабелем или кнопкой «Без кабеля, по Bluetooth» (Chrome на Android тоже так умеет; система спросит «устройства поблизости» или, на старом Android, геолокацию). Фото само сожмётся до 96×96. Длинный текст на экране листается. С телефона «Поделиться» → Pip кладёт сюда текст или фото: подключите Bluetooth и нажмите отправить. Последнее присланное остаётся в памяти брелока.</p>
           <textarea id="studyText" rows="4" maxlength="3000" placeholder="Текст конспекта" style="width:100%;background:var(--raised);color:var(--text);border:1px solid var(--line);border-radius:12px;padding:10px;font:16px var(--sans)"></textarea>
           <div class="row" style="margin-top:12px">
             <button class="main" id="studySendText">Отправить текст</button>
+            <button class="main" id="studySendPhoto" hidden>Отправить фото</button>
             <label class="main" style="display:inline-block;padding:10px 16px;border-radius:12px;background:var(--acc);color:#fff;cursor:pointer">Фото<input id="studyFile" type="file" accept="image/*" hidden></label>
             <button id="studyClear">Стереть</button>
             <span class="saved" id="studyState"></span>
@@ -529,7 +536,7 @@ async function studyUpload(head, bytes) {
     const n = Math.min(raw, bytes.length - off);
     let bin = '';
     for (let i = 0; i < n; i++) bin += String.fromCharCode(bytes[off + i]);
-    await studySend(`study + ${off.toString(16)} ${btoa(bin)}`);
+    await studySend(`study +${off.toString(16)} ${btoa(bin)}`);
     $('studyState').textContent = `${Math.round((off + n) / bytes.length * 100)}%`;
   }
   await studySend('study .');
@@ -542,37 +549,112 @@ $('studySendText').onclick = async () => {
     await studyUpload(`study T ${bytes.length}`, bytes);
   } catch (e) { $('studyState').textContent = e.message; $('studyState').classList.add('show'); }
 };
+function photoBytes(img) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 96;
+  const g = c.getContext('2d');
+  const s = Math.max(96 / img.width, 96 / img.height);
+  const w = img.width * s, h = img.height * s;
+  g.fillStyle = '#000'; g.fillRect(0, 0, 96, 96);
+  g.drawImage(img, (96 - w) / 2, (96 - h) / 2, w, h);
+  const d = g.getImageData(0, 0, 96, 96).data;
+  const out = new Uint8Array(96 * 96 * 2);
+  for (let i = 0, p = 0; i < d.length; i += 4, p += 2) {
+    const v = (d[i] >> 3) << 11 | (d[i + 1] >> 2) << 5 | (d[i + 2] >> 3);
+    out[p] = v & 255; out[p + 1] = v >> 8;
+  }
+  return out;
+}
+function loadImage(src) {
+  return new Promise((res, rej) => {
+    const im = new Image();
+    im.onload = () => res(im);
+    im.onerror = () => rej(new Error('не открылось'));
+    im.src = src;
+  });
+}
+let pendingPhoto = null;
+function stagePhoto(bytes) {
+  pendingPhoto = bytes;
+  $('studySendPhoto').hidden = false;
+  $('studyState').textContent = 'фото готово — подключите Пипа и нажмите «Отправить фото»';
+  $('studyState').classList.add('show');
+}
 $('studyFile').onchange = async e => {
   const file = e.target.files && e.target.files[0];
   e.target.value = '';
   if (!file) return;
   try {
-    const img = await new Promise((res, rej) => {
-      const im = new Image();
-      im.onload = () => res(im);
-      im.onerror = () => rej(new Error('не открылось'));
-      im.src = URL.createObjectURL(file);
-    });
-    const c = document.createElement('canvas');
-    c.width = c.height = 96;
-    const g = c.getContext('2d');
-    const s = Math.max(96 / img.width, 96 / img.height);
-    const w = img.width * s, h = img.height * s;
-    g.fillStyle = '#000'; g.fillRect(0, 0, 96, 96);
-    g.drawImage(img, (96 - w) / 2, (96 - h) / 2, w, h);
-    const d = g.getImageData(0, 0, 96, 96).data;
-    const out = new Uint8Array(96 * 96 * 2);
-    for (let i = 0, p = 0; i < d.length; i += 4, p += 2) {
-      const v = (d[i] >> 3) << 11 | (d[i + 1] >> 2) << 5 | (d[i + 2] >> 3);
-      out[p] = v & 255; out[p + 1] = v >> 8;
-    }
-    await studyUpload('study I 96 96', out);
+    const url = URL.createObjectURL(file);
+    try { await studyUpload('study I 96 96', photoBytes(await loadImage(url))); }
+    finally { URL.revokeObjectURL(url); }
   } catch (err) { $('studyState').textContent = err.message; $('studyState').classList.add('show'); }
 };
+$('studySendPhoto').onclick = async () => {
+  try {
+    if (!pendingPhoto) throw new Error('нет фото');
+    await studyUpload('study I 96 96', pendingPhoto);
+    pendingPhoto = null;
+    $('studySendPhoto').hidden = true;
+  } catch (e) { $('studyState').textContent = e.message; $('studyState').classList.add('show'); }
+};
 $('studyClear').onclick = async () => {
-  try { await studySend('study clear'); $('studyState').textContent = 'стёрто'; $('studyState').classList.add('show'); }
+  try { await studySend('study clear'); pendingPhoto = null; $('studySendPhoto').hidden = true; $('studyState').textContent = 'стёрто'; $('studyState').classList.add('show'); }
   catch (e) { $('studyState').textContent = e.message; $('studyState').classList.add('show'); }
 };
+/* a share from the Android gallery lands in the Учёба card; sending still needs a tap (Web Bluetooth) */
+async function takeShare() {
+  if (!('caches' in window)) return;
+  const cache = await caches.open('pip-share');
+  const noteUrl = new URL('shared-note', document.baseURI).href;
+  const fileUrl = new URL('shared-file', document.baseURI).href;
+  const note = await cache.match(noteUrl);
+  const file = await cache.match(fileUrl);
+  if (!note && !file) return;
+  if (note) {
+    const t = (await note.text()).trim();
+    if (t) $('studyText').value = t.slice(0, 3000);
+    await cache.delete(noteUrl);
+  }
+  if (file) {
+    const blob = await file.blob();
+    const type = file.headers.get('Content-Type') || blob.type || '';
+    await cache.delete(fileUrl);
+    if (type.startsWith('image/')) {
+      const url = URL.createObjectURL(blob);
+      try { stagePhoto(photoBytes(await loadImage(url))); }
+      finally { URL.revokeObjectURL(url); }
+    } else {
+      const t = (await blob.text()).trim();
+      if (t) $('studyText').value = t.slice(0, 3000);
+    }
+  }
+  document.querySelector('#tabs button[data-tab="settings"]').click();
+  if (!$('studyState').textContent) {
+    $('studyState').textContent = 'Из «Поделиться». Подключите Пипа и нажмите отправить.';
+    $('studyState').classList.add('show');
+  }
+  $('studyText').scrollIntoView({block: 'center'});
+}
+let deferredInstall = null;
+window.addEventListener('beforeinstallprompt', e => {
+  if (matchMedia('(display-mode: standalone)').matches) return;
+  e.preventDefault();
+  deferredInstall = e;
+  $('install').hidden = false;
+});
+$('install').onclick = async () => {
+  if (!deferredInstall) return;
+  deferredInstall.prompt();
+  await deferredInstall.userChoice;
+  deferredInstall = null;
+  $('install').hidden = true;
+};
+window.addEventListener('appinstalled', () => { $('install').hidden = true; });
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+  takeShare().catch(() => {});
+}
 
 /* ---------- tabs ---------- */
 $('tabs').onclick = e => {

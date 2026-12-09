@@ -26,6 +26,7 @@
 #include "profile.h"
 #include "phone.h"
 #include "study.h"
+#include "study_rx.h"
 #include "shell.h"
 #include "theme.h"
 #include "shell.h"
@@ -101,23 +102,6 @@ typedef struct { char magic[4]; uint8_t kind; uint8_t pad; uint16_t w, h; uint32
 _Static_assert(sizeof(study_hdr_t) == 16, "study header");
 
 static struct { uint8_t *buf; int expect, got, kind, w, h; } rx;
-
-static int b64dec(const char *s, uint8_t *out, int cap)
-{
-    int n = 0, val = 0, bits = 0;
-    for (; *s; s++) {
-        int v = *s >= 'A' && *s <= 'Z' ? *s - 'A' : *s >= 'a' && *s <= 'z' ? *s - 'a' + 26
-                : *s >= '0' && *s <= '9' ? *s - '0' + 52 : *s == '+' ? 62 : *s == '/' ? 63 : -1;
-        if (v < 0) continue;
-        val = (val << 6) | v, bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            if (n >= cap) return -1;
-            out[n++] = (uint8_t)((val >> bits) & 255);
-        }
-    }
-    return n;
-}
 
 static bool study_blob_ok(const study_hdr_t *hdr)
 {
@@ -248,9 +232,12 @@ static void study_rx(char *s) /* "study ..." already stripped to the rest; answe
     }
     if (*s == '+') {
         unsigned off = 0;
-        char *sp = strchr(s + 1, ' ');
-        if (!rx.buf || !sp || sscanf(s + 1, "%x", &off) != 1 || (int)off > rx.expect) { put("@U bad\n"); return; }
-        int n = b64dec(sp + 1, rx.buf + off, rx.expect - (int)off);
+        int n;
+        /* "+<hex> <b64>" and the older "+ <hex> <b64>": the space after '+' is not the end of the offset.
+           Hex digits are themselves base64, so decoding from that space shifts the bytes and a short
+           chunk comes back -1 (@U bad). */
+        if (!rx.buf) { put("@U bad\n"); return; }
+        n = study_take_chunk(s, rx.buf, rx.expect, &off);
         if (n < 0) { put("@U bad\n"); return; }
         if ((int)off + n > rx.got) rx.got = (int)off + n;
         char a[24];
