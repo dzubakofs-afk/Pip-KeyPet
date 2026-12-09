@@ -262,7 +262,11 @@ $('bt').onclick = async () => {
     dev.addEventListener('gattserverdisconnected', () => { bt = null; $('via').textContent = 'Bluetooth потерян'; });
     $('via').textContent = 'Bluetooth';
     send('names'); send('tune');
-  } catch (e) { $('via').textContent = 'Bluetooth: ' + e.message; }
+  } catch (e) {
+    $('via').textContent = e.name === 'NotFoundError'
+      ? 'Пип должен не спать; отключи его в Gadgetbridge и в настройках Bluetooth телефона (он там как устройство ввода); включи геолокацию и разрешение «Устройства поблизости» для Chrome'
+      : 'Bluetooth: ' + e.message;
+  }
 };
 
 APPS.forEach(a => $('app').add(new Option(a, a)));
