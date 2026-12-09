@@ -394,7 +394,7 @@ $('usb').onclick = async () => {
 $('ble').onclick = async () => {
   const SVC = '50495044-4247-4b45-5950-455400000001', RX = '50495044-4247-4b45-5950-455400000002', TX = '50495044-4247-4b45-5950-455400000003';
   try {
-    const dev = await navigator.bluetooth.requestDevice({filters: [{name: 'Pip'}], optionalServices: [SVC]});
+    const dev = await navigator.bluetooth.requestDevice({filters: [{name: 'Pip'}, {namePrefix: 'Bangle.js'}], optionalServices: [SVC]});
     const svc = await (await dev.gatt.connect()).getPrimaryService(SVC);
     const tx = await svc.getCharacteristic(TX);
     ble = await svc.getCharacteristic(RX);
