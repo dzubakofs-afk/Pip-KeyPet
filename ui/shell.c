@@ -1,4 +1,6 @@
 #include "shell.h"
+#include "charge.h"
+#include "weather.h"
 #include "doodle.h"
 #include "phone.h"
 #include "pip.h"
@@ -17,13 +19,19 @@
 #define HEX_R 205.0f       /* honeycomb: icons shrink from here outward */
 #define ROW 76.0f          /* list: px between rows: a fingertip each */
 #define LENS_X 80          /* list: the focus plate, rows read through it */
+#define BAT_BODY_W 84      /* wide enough for "100" in font_bat_18, still inside the round top */
+#define BAT_BODY_H 40
+#define BAT_BORDER 2
+#define BAT_PAD 3
+#define BAT_INNER_W (BAT_BODY_W - 2 * BAT_BORDER - 2 * BAT_PAD)
+LV_FONT_DECLARE(font_bat_18)
 #define LENS_W 320
 #define LENS_H 56
 
 static struct {
     lv_obj_t *pip_scr, *menu_scr, *app_scr, *name;
     lv_obj_t *icons[24], *rows[24], *marker;
-    lv_obj_t *bat, *bat_fill; /* the battery at the top of the menu */
+    lv_obj_t *bat, *bat_body, *bat_fill, *bat_nub, *bat_pct, *bat_bolt; /* charge at the top of the menu */
     bool updating;            /* shell_updating(): the screen stays lit until the reset */
     lv_obj_t *lens, *lens_rows[24], *lens_cursor, *chrome, *head, *scroll; /* the list's plate; the terminal's header and scroll cells */
     th_cell_t scroll_cells[24];
@@ -68,19 +76,30 @@ lv_draw_buf_t *shell_icon(int icon)
 int64_t shell_local_time(void) { return sh.now + (int64_t)sh.tz * 60; }
 
 static struct { int pct; bool charging; } bat = {-1, false};
+static void list_layout(void);
 static void bat_show(void)
 {
     if (!sh.bat) return;
     lv_obj_set_flag(sh.bat, LV_OBJ_FLAG_HIDDEN, bat.pct < 0);
     if (bat.pct < 0) return;
-    uint32_t c = bat.pct < 20 ? 0xFF453A : bat.pct < 50 ? 0xFF9F0A : 0x34C759;
-    lv_obj_set_width(sh.bat_fill, 2 + 26 * bat.pct / 100);
+    int pct = bat.pct > 100 ? 100 : bat.pct;
+    uint32_t c = pct < 20 ? 0xFF453A : pct < 50 ? 0xFF9F0A : 0x34C759;
+    lv_obj_set_width(sh.bat_fill, pct <= 0 ? 0 : 2 + (BAT_INNER_W - 2) * pct / 100);
     lv_obj_set_style_bg_color(sh.bat_fill, lv_color_hex(c), 0);
+    char t[4];
+    lv_snprintf(t, sizeof t, "%d", pct);
+    lv_label_set_text(sh.bat_pct, t);
+    /* three digits sit in the middle; the bolt keeps the right edge while charging */
+    lv_obj_align(sh.bat_pct, LV_ALIGN_CENTER, bat.charging ? -7 : 0, 0);
+    lv_obj_set_flag(sh.bat_bolt, LV_OBJ_FLAG_HIDDEN, !bat.charging);
+    lv_obj_move_foreground(sh.bat);
+    if (TH_TERMINAL && sh.style == MENU_LIST && sh.head) list_layout(); /* the header line names the same charge */
 }
 void shell_battery(int percent, bool charging)
 {
-    bool changed = percent != bat.pct;
+    bool changed = percent != bat.pct || charging != bat.charging;
     bat.pct = percent, bat.charging = charging, pip_battery(percent, charging);
+    charge_plugged(charging, (int64_t)sh.now * 1000);
     if (changed) bat_show();
 }
 int shell_battery_level(bool *charging)
@@ -485,7 +504,7 @@ static void chrome_build(void) /* the terminal's header, hints and scroll cells,
 {
     lv_obj_clean(sh.chrome);
     if (!TH_TERMINAL) return;
-    sh.head = th_header(sh.chrome, "", 40);
+    sh.head = th_header(sh.chrome, "", 56); /* under the battery; the rule follows 26 px down */
     th_footer(sh.chrome, sh.group ? TH_UP " открыть   " TH_DOWN " назад" : TH_UP " открыть   " TH_DOWN " пип", 392);
     int top = SCR / 2 - (sh.n * 11 - 2) / 2;
     for (int i = 0; i < sh.n; i++) sh.scroll_cells[i] = (th_cell_t){405, (int16_t)(top + i * 11), 9, 9, th->off};
@@ -535,6 +554,12 @@ static void restyle_menu(void)
     chrome_build();
     lv_obj_set_style_bg_color(sh.marker, lv_color_hex(th->accent), 0);
     lv_obj_set_style_text_color(sh.name, lv_color_hex(th->text), 0);
+    if (sh.bat_body) {
+        lv_obj_set_style_border_color(sh.bat_body, lv_color_hex(th->dim), 0);
+        lv_obj_set_style_bg_color(sh.bat_body, lv_color_hex(th->bg), 0);
+        lv_obj_set_style_bg_color(sh.bat_nub, lv_color_hex(th->dim), 0);
+        lv_obj_set_style_text_font(sh.bat_bolt, th->small, 0);
+    }
     shell_set_menu_style(th->menu);
 }
 
@@ -710,6 +735,7 @@ void shell_time(int64_t unix_s, int tz_min)
 {
     sh.now = unix_s;
     sh.tz = tz_min;
+    weather_clock(unix_s);
     pip_time(unix_s, tz_min);
 }
 
@@ -793,24 +819,42 @@ void shell_create(void)
     lv_obj_set_style_bg_opa(sh.marker, LV_OPA_COVER, 0);
     lv_obj_align(sh.marker, LV_ALIGN_LEFT_MID, 62, 0);
     sh.name = lv_label_create(sh.menu_scr);
-    sh.bat = lv_obj_create(sh.menu_scr); /* the body with the fill inside, the nub on the right */
+    sh.bat = lv_obj_create(sh.menu_scr); /* body, fill, digits, bolt; the nub sits on the right */
     lv_obj_remove_style_all(sh.bat);
-    lv_obj_set_size(sh.bat, 38, 16);
+    lv_obj_set_size(sh.bat, BAT_BODY_W + 8, BAT_BODY_H);
     lv_obj_remove_flag(sh.bat, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_align(sh.bat, LV_ALIGN_TOP_MID, 0, 14);
-    lv_obj_t *body = lv_obj_create(sh.bat);
-    lv_obj_remove_style_all(body);
-    lv_obj_set_size(body, 34, 16);
-    lv_obj_set_style_radius(body, 4, 0);
-    lv_obj_set_style_border_width(body, 2, 0);
-    lv_obj_set_style_border_color(body, lv_color_hex(0x8E8E93), 0);
-    lv_obj_set_style_pad_all(body, 2, 0);
-    sh.bat_fill = lv_obj_create(body);
+    lv_obj_align(sh.bat, LV_ALIGN_TOP_MID, 0, 8); /* the round top still has room for this width */
+    sh.bat_body = lv_obj_create(sh.bat);
+    lv_obj_remove_style_all(sh.bat_body);
+    lv_obj_set_size(sh.bat_body, BAT_BODY_W, BAT_BODY_H);
+    lv_obj_set_style_radius(sh.bat_body, 7, 0);
+    lv_obj_set_style_border_width(sh.bat_body, BAT_BORDER, 0);
+    lv_obj_set_style_border_color(sh.bat_body, lv_color_hex(0x8E8E93), 0);
+    lv_obj_set_style_bg_opa(sh.bat_body, LV_OPA_COVER, 0); /* covers whatever sits behind the top of the menu */
+    lv_obj_set_style_bg_color(sh.bat_body, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_pad_all(sh.bat_body, BAT_PAD, 0);
+    lv_obj_remove_flag(sh.bat_body, LV_OBJ_FLAG_CLICKABLE);
+    sh.bat_fill = lv_obj_create(sh.bat_body);
     lv_obj_remove_style_all(sh.bat_fill);
-    lv_obj_set_size(sh.bat_fill, 2, 8);
-    lv_obj_set_style_radius(sh.bat_fill, 2, 0);
+    lv_obj_set_size(sh.bat_fill, 2, BAT_INNER_W > 0 ? BAT_BODY_H - 2 * BAT_BORDER - 2 * BAT_PAD : 8);
+    lv_obj_set_style_radius(sh.bat_fill, 3, 0);
     lv_obj_set_style_bg_opa(sh.bat_fill, LV_OPA_COVER, 0);
-    th_box(sh.bat, 35, 5, 3, 6, 1, 0x8E8E93);
+    lv_obj_align(sh.bat_fill, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_remove_flag(sh.bat_fill, LV_OBJ_FLAG_CLICKABLE);
+    sh.bat_pct = lv_label_create(sh.bat_body);
+    lv_obj_set_style_text_font(sh.bat_pct, &font_bat_18, 0);
+    lv_obj_set_style_text_color(sh.bat_pct, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_align(sh.bat_pct, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_remove_flag(sh.bat_pct, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_align(sh.bat_pct, LV_ALIGN_CENTER, 0, 0);
+    sh.bat_bolt = lv_label_create(sh.bat_body); /* Font Awesome bolt, already in the theme fonts */
+    lv_obj_set_style_text_font(sh.bat_bolt, th->small, 0);
+    lv_obj_set_style_text_color(sh.bat_bolt, lv_color_hex(0xFFE14A), 0);
+    lv_label_set_text(sh.bat_bolt, "\xEF\x83\xA7");
+    lv_obj_align(sh.bat_bolt, LV_ALIGN_RIGHT_MID, 2, 0);
+    lv_obj_remove_flag(sh.bat_bolt, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(sh.bat_bolt, LV_OBJ_FLAG_HIDDEN);
+    sh.bat_nub = th_box(sh.bat, BAT_BODY_W + 1, (BAT_BODY_H - 14) / 2, 6, 14, 2, 0x8E8E93);
     bat_show();
     lv_obj_add_flag(sh.menu_scr, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(sh.menu_scr, menu_input, LV_EVENT_PRESSED, NULL);

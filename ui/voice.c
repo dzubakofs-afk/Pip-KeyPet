@@ -28,6 +28,9 @@ static struct {
     int i;                /* current syllable, == cur.n when idle */
     float t, phase, low, band;
     uint32_t rng, noise;
+    const int16_t *clip;
+    int clip_n, clip_i;
+    float clip_gain;
 } v = {.rate = 16000, .volume = 0.8f, .pending = -1};
 
 static uint32_t next(uint32_t *s) { *s ^= *s << 13, *s ^= *s >> 17, *s ^= *s << 5; return *s; }
@@ -118,11 +121,18 @@ static void compose(phrase_t *p, int sound)
     }
 }
 
-void voice_init(int rate) { v.rate = rate; v.i = v.cur.n = 0; v.rng = 0x1234567u; v.noise = 99; }
+void voice_init(int rate) { v.rate = rate; v.i = v.cur.n = 0; v.rng = 0x1234567u; v.noise = 99; v.clip = NULL; v.clip_i = v.clip_n = 0; }
 void voice_say(int sound) { if (sound >= 0 && sound < VOICE_COUNT) v.pending = sound; }
+void voice_clip(const int16_t *pcm, int n, float gain)
+{
+    if (!pcm || n <= 0 || v.volume <= 0) return;
+    v.clip_i = v.clip_n; /* idle while the pointer changes */
+    v.clip = pcm, v.clip_n = n, v.clip_gain = gain < 0 ? 0 : gain;
+    v.clip_i = 0;
+}
 void voice_set_volume(float vol) { v.volume = vol < 0 ? 0 : vol > 1 ? 1 : vol; }
 float voice_volume(void) { return v.volume; }
-bool voice_busy(void) { return v.pending >= 0 || v.i < v.cur.n; }
+bool voice_busy(void) { return v.pending >= 0 || v.i < v.cur.n || (v.clip && v.clip_i < v.clip_n); }
 
 const char *voice_name(int sound)
 {
@@ -165,8 +175,15 @@ bool voice_render(int16_t *out, int n)
         }
         y *= v.volume * 0.6f;
         y = y / (1 + fabsf(y)); /* soft clip */
-        out[k] = (int16_t)(y * 32000);
-        if (fabsf(y) > 0.01f) loud = true;
+        {
+            int s = (int)(y * 32000);
+            if (v.clip && v.clip_i < v.clip_n) /* the charger chime sits under the voice */
+                s += (int)(v.clip[v.clip_i++] * v.clip_gain * v.volume);
+            if (s > 32767) s = 32767;
+            if (s < -32768) s = -32768;
+            out[k] = (int16_t)s;
+            if (s > 300 || s < -300) loud = true;
+        }
     }
     return loud;
 }

@@ -185,6 +185,8 @@ details p{margin:8px 0 0}
           <h3>Экран и батарея</h3>
           <div class="toggle"><div>Режим энергосбережения<small>не больше 20 кадров в секунду, глаза не катаются от наклона, микрофон выключен, во сне выключается Bluetooth (уведомления придут, когда Пип проснётся)</small></div>
             <label class="switch"><input type="checkbox" id="eco" aria-label="Режим энергосбережения"><span></span></label></div>
+          <div class="toggle"><div>Звук при зарядке<small>тихий сигнал один раз, когда воткнули кабель. Повтор не раньше чем через 10 секунд</small></div>
+            <label class="switch"><input type="checkbox" id="chime" checked aria-label="Звук при зарядке"><span></span></label></div>
           <div><label for="power">Засыпать, если Пипа не трогать</label>
             <select id="power">
               <option value="15">через 15 секунд (дольше всего работает)</option>
@@ -477,6 +479,7 @@ function fill() {
   $('power').value = [15, 30, 60, 120, 300, 0].includes(cfg.power) ? cfg.power : 30;
   $('bright').value = cfg.bright; $('brightOut').textContent = cfg.bright + '%';
   $('eco').checked = !!cfg.eco;
+  $('chime').checked = cfg.chime !== 0;
   $('theme').value = cfg.theme; $('privacy').value = cfg.privacy;
   $('os').value = cfg.os === 1 ? '1' : '0';
   for (const [f] of FEATS) $('f' + f).checked = !!cfg.feat[f];
@@ -491,6 +494,7 @@ $('saveLinks').onclick = async () => {
 $('power').onchange = e => send('power ' + e.target.value);
 $('bright').onchange = e => send('bright ' + e.target.value);
 $('eco').onchange = e => send('eco ' + (e.target.checked ? 1 : 0));
+$('chime').onchange = e => send('chime ' + (e.target.checked ? 1 : 0));
 $('theme').onchange = e => send('theme ' + e.target.value);
 $('privacy').onchange = e => send('privacy ' + e.target.value);
 $('os').onchange = e => send('os ' + e.target.value);

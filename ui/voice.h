@@ -27,6 +27,7 @@ enum {
 
 void voice_init(int sample_rate);
 void voice_say(int sound);       /* replaces whatever is playing */
+void voice_clip(const int16_t *pcm, int n, float gain); /* mixed under the voice; gain 1 is full scale */
 void voice_set_volume(float v);  /* 0 = mute .. 1 */
 float voice_volume(void);
 bool voice_busy(void);

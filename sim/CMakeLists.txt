@@ -9,7 +9,8 @@ add_subdirectory(../third_party/lvgl lvgl)
 
 file(GLOB THEME_FONTS ../ui/fonts/font_*_*.c)
 set(UI ../ui/face.c ../ui/imu.c ../ui/pip.c ../ui/doodle.c ../ui/pet.c ../ui/shell.c ../ui/apps.c ../ui/voice.c ../ui/profile.c
-       ../ui/theme.c ../ui/phone.c ../ui/mic.c ../ui/maze.c ../ui/study.c ${THEME_FONTS})
+       ../ui/theme.c ../ui/phone.c ../ui/mic.c ../ui/maze.c ../ui/study.c ../ui/charge.c ../ui/charge_pcm.c
+       ../ui/snake.c ../ui/snake_ui.c ../ui/mine.c ../ui/mine_ui.c ../ui/weather.c ../ui/weather_ui.c ../ui/hud.c ${THEME_FONTS})
 
 # the owner's own extras, kept out of the public repo (private/ is gitignored): the AITU mark on the badge
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../private/aitu_mark.c)
@@ -34,6 +35,14 @@ else()
     target_include_directories(voice_test PRIVATE ../ui)
     target_link_libraries(voice_test PRIVATE m)
     add_executable(maze_test maze_test.c ../ui/maze.c)
+    add_executable(snake_test snake_test.c ../ui/snake.c)
+    add_executable(mine_test mine_test.c ../ui/mine.c)
+    add_executable(charge_test charge_test.c ../ui/charge.c ../ui/charge_pcm.c ../ui/voice.c)
+    add_executable(weather_test weather_test.c ../ui/weather.c)
+    foreach(t snake_test mine_test charge_test weather_test)
+        target_include_directories(${t} PRIVATE ../ui)
+        target_link_libraries(${t} PRIVATE m)
+    endforeach()
     target_include_directories(maze_test PRIVATE ../ui)
     target_link_libraries(maze_test PRIVATE m)
     add_executable(pet_test pet_test.c ../ui/pet.c)

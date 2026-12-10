@@ -1,4 +1,6 @@
 #include "pip.h"
+void hud_create(lv_obj_t *parent);
+void hud_sync(int mood, float food);
 #include "face.h"
 #include "imu.h"
 #include "mic.h"
@@ -630,6 +632,7 @@ static void update(float dt)
         }
     }
     int mood = s.react_mood >= 0 ? s.react_mood : s.mood;
+    hud_sync(mood, s.pet.food);
     if (mood != s.shown) {
         /* his own mood swings get a comment now and then, not every time */
         if (s.react_mood < 0 && s.t - s.last_voice > 15 && lv_rand(0, 100) < 35) say(mood_voice(mood));
@@ -1083,6 +1086,7 @@ void pip_create(lv_obj_t *parent)
         lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);
     }
 
+    hud_create(parent);
     s.text = lv_label_create(parent);
     lv_obj_set_style_text_font(s.text, &lv_font_montserrat_48, 0);
     lv_label_set_text(s.text, "");

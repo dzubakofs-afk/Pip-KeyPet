@@ -265,10 +265,22 @@ _, st = run("0.1:H1 " + flick0 + " 1.2:d233,300 1.25:m233,260 1.3:m233,244 1.6:u
 ok &= check("list menu: drag up a row, hold, let go, tap the middle -> care", st["screen"] == "care", st)
 _, st = run("0.1:H3 0.2:P 0.5:d233,330 0.53:m233,280 0.56:m233,230 0.59:m233,180 0.6:u 2.2:P", 2.6)
 ok &= check("list menu: a flick coasts several rows and lands on one", st["screen"] not in ("menu", "clock", "care", "qr"), st)
-app_ids = ["bt", "clock", "care", "qr", "noise", "games", "xo", "eight", "coin", "dice", "maze", "timer", "stopwatch", "torch", "ball", "style", "notify", "music", "camera", "remote", "study"]
+app_ids = ["bt", "clock", "care", "qr", "noise", "games", "xo", "eight", "coin", "dice", "maze", "timer", "stopwatch", "torch", "ball", "style", "notify", "music", "camera", "remote", "weather", "study", "snake", "mine"]
 # the maze: the physics on its own (perfect mazes, a steered ball gets out, nothing shakes it through a wall), then the app
 r = subprocess.run([os.path.join(os.path.dirname(sim), "maze_test")], capture_output=True, text=True)
 ok &= check("maze: perfect mazes, a steered ball gets out, never through a wall (maze_test)", r.returncode == 0, r.stderr.strip())
+for name, note in (("snake_test", "snake grows, ignores a U-turn, dies on a wall"),
+                   ("mine_test", "first tap is safe, flags, win and loss"),
+                   ("charge_test", "charger chime is quiet, silent at boot, debounced"),
+                   ("weather_test", "Gadgetbridge weather parses Kelvin, goes stale, feels frost")):
+    r = subprocess.run([os.path.join(os.path.dirname(sim), name)], capture_output=True, text=True)
+    ok &= check(note + f" ({name})", r.returncode == 0, (r.stderr or r.stdout).strip())
+_, st = run("0.2:w1", 1.2)
+ok &= check("fake weather: sun", st.get("wx") == "1" and st.get("feel") == "1" and st.get("stale") == "0", st)
+_, st = run("0.2:w2", 1.2)
+ok &= check("fake weather: rain", st.get("feel") == "2", st)
+_, st = run("0.2:w9", 1.2)
+ok &= check("fake weather: older than 3 h is stale and has no feel", st.get("stale") == "1" and st.get("feel") == "0", st)
 def blob(img):  # the ball: the only white thick enough for a 9x9 square (walls are 4-5 px)
     w = lambda x, y: img.getpixel((x, y)) > 200
     pts = [(x, y) for y in range(70, 400, 2) for x in range(70, 400, 2) if all(w(x + dx, y + dy) for dx in (-4, 0, 4) for dy in (-4, 0, 4))]

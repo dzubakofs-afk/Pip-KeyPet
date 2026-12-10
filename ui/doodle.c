@@ -193,6 +193,20 @@ static float glyph(int icon, float x, float y)
         for (int i = 0; i < 5; i++) d = fminf(d, box(x - (i - 2) * 16.0f, y, 4.5f, hs[i], 4.5f));
         return d;
     }
+    case ICON_SNAKE: { /* an S with a head */
+        float a = segment(x, y, -28, 12, -6, 12, 5);
+        float b = segment(x, y, -6, 12, -6, -14, 5);
+        float c = segment(x, y, -6, -14, 18, -14, 5);
+        return fminf(fminf(a, b), fminf(c, circle(x, y, 26, -14, 7)));
+    }
+    case ICON_MINE: { /* a round mine and a short fuse */
+        return fminf(circle(x, y, 0, 4, 20), fminf(segment(x, y, 10, -14, 20, -28, 3), circle(x, y, 22, -32, 4)));
+    }
+    case ICON_WEATHER: { /* a sun peeking from a cloud */
+        float sun = circle(x, y, 10, -8, 12);
+        float cloud = fminf(circle(x, y, -8, 6, 14), circle(x, y, 10, 8, 12));
+        return fminf(sun, cloud);
+    }
     }
     return 1e9f;
 }

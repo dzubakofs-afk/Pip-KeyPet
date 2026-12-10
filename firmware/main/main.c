@@ -29,6 +29,10 @@
 #include "profile.h"
 #include "mic.h"
 #include "voice.h"
+#include "charge.h"
+#include "snake.h"
+#include "mine.h"
+#include "weather.h"
 
 static const char *TAG = "keypet";
 
@@ -107,6 +111,9 @@ static volatile bool bright_changed; /* the panel task applies it */
 int settings_brightness(void) { return bright; }
 void settings_bright(int pct) { bright = pct < 10 ? 10 : pct > 100 ? 100 : pct, bright_changed = true; }
 
+void settings_save(void);
+void weather_ui_refresh(void);
+static void kept_score(int v) { (void)v; settings_save(); }
 void settings_save(void)
 {
     nvs_handle_t h;
@@ -119,6 +126,13 @@ void settings_save(void)
     nvs_set_u8(h, "eco", pip_eco_on());
     nvs_set_i8(h, "privacy", (int8_t)phone_privacy());
     nvs_set_i8(h, "os", (int8_t)phone_os());
+    nvs_set_u8(h, "chime", charge_enabled() ? 1 : 0);
+    nvs_set_i16(h, "snake", (int16_t)snake_best());
+    nvs_set_i16(h, "mine", (int16_t)mine_best());
+    {
+        weather_disk_t disk;
+        if (weather_export(&disk, sizeof disk)) nvs_set_blob(h, "weather", &disk, sizeof disk);
+    }
     nvs_commit(h);
     nvs_close(h);
 }
@@ -143,6 +157,16 @@ static void settings_load(void)
             for (int f = 0; f < PIP_F_COUNT && f < 8; f++) pip_feature(f, feat >> f & 1);
         if (nvs_get_u8(h, "bright", &b) == ESP_OK) bright = b < 10 ? 10 : b > 100 ? 100 : b;
         if (nvs_get_u8(h, "eco", &eco) == ESP_OK) pip_eco(eco);
+        {
+            uint8_t chime = 1;
+            int16_t best = 0;
+            weather_disk_t disk;
+            size_t wn = sizeof disk;
+            if (nvs_get_u8(h, "chime", &chime) == ESP_OK) charge_load(chime);
+            if (nvs_get_i16(h, "snake", &best) == ESP_OK) snake_set_best(best);
+            if (nvs_get_i16(h, "mine", &best) == ESP_OK) mine_set_best(best);
+            if (nvs_get_blob(h, "weather", &disk, &wn) == ESP_OK) weather_import(&disk, (int)wn);
+        }
         if (nvs_get_blob(h, "profile", &profile, &n) != ESP_OK || n != sizeof profile) n = 0; /* a size of its own: the defaults stay */
         nvs_close(h);
     }
@@ -835,6 +859,11 @@ void app_main(void)
     privacy_load();
     os_load();
     settings_load();
+    charge_on_save(settings_save);
+    snake_on_best(kept_score);
+    mine_on_best(kept_score);
+    weather_on_save(settings_save);
+    weather_on_change(weather_ui_refresh);
     lv_display_add_event_cb(disp, refr_cb, LV_EVENT_REFR_START, NULL);
     lv_display_add_event_cb(disp, refr_cb, LV_EVENT_REFR_READY, NULL);
     lv_display_add_event_cb(disp, refr_cb, LV_EVENT_RENDER_START, NULL);

@@ -28,6 +28,7 @@
 #include "phone.h"
 #include "study.h"
 #include "study_rx.h"
+#include "charge.h"
 #include "shell.h"
 #include "theme.h"
 #include "shell.h"
@@ -598,8 +599,8 @@ static void json_str(char *b, size_t n, const char *s) /* a JSON string, quoted,
 static void config(void) /* @C: everything the settings page shows */
 {
     static char b[1600], t[260];
-    int n = snprintf(b, sizeof b, "@C {\"ver\":\"%s\",\"power\":%d,\"bright\":%d,\"eco\":%d,\"theme\":%d,\"privacy\":%d,\"os\":%d,\"feat\":[",
-                     esp_app_get_description()->version, pip_power_after(), settings_brightness(), pip_eco_on(), theme_index(),
+    int n = snprintf(b, sizeof b, "@C {\"ver\":\"%s\",\"power\":%d,\"bright\":%d,\"eco\":%d,\"chime\":%d,\"theme\":%d,\"privacy\":%d,\"os\":%d,\"feat\":[",
+                     esp_app_get_description()->version, pip_power_after(), settings_brightness(), pip_eco_on(), charge_enabled(), theme_index(),
                      phone_privacy(), phone_os());
     for (int f = 0; f < PIP_F_COUNT; f++) n += snprintf(b + n, sizeof b - n, "%s%d", f ? "," : "", pip_feature_on(f));
     const char *names[3] = {profile.first, profile.last, profile.org}, *keys[3] = {"first", "last", "org"};
@@ -678,6 +679,7 @@ static void command(char *line)
     else if (!strcmp(c, "feat") && n > 2) pip_feature((int)a1, a2 != 0), settings_save();
     else if (!strcmp(c, "power") && n > 1) pip_power((int)a1), settings_save();      /* seconds to sleep, 0 never */
     else if (!strcmp(c, "eco") && n > 1) pip_eco(a1 != 0), settings_save();              /* energy saving */
+    else if (!strcmp(c, "chime") && n > 1) charge_set_enabled(a1 != 0);                 /* charge_set_enabled saves */
     else if (!strcmp(c, "bright") && n > 1) settings_bright((int)a1), settings_save(); /* % */
     else if (!strcmp(c, "privacy") && n > 1) phone_set_privacy((int)a1), settings_save();
     else if (!strcmp(c, "os") && n > 1) /* 0 / iphone, or 1 / android. The link drops so the peer pairs again on the new map */

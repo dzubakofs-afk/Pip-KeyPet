@@ -6,6 +6,7 @@
                  d<x>,<y>       finger down    m<x>,<y> move    u  up
                  a<ax>,<ay>,<az> accelerometer (g, device axes), held until changed
                  S / W[g]       toggle shaking / walking on top of it (W0.6: a hard walk, 0.6 g bounce)
+                 w<1|2|3|9>     fake Gadgetbridge weather: sun, rain, frost, stale sun
                  V<db>          room noise at about this many dB SPL; Q toggles someone blowing on the mic
                  J<pct>[+]      the battery level, + while charging
                  p<id>          side button (0 PWR, 1 BOOT)
@@ -34,6 +35,7 @@
 #include "study.h"
 #include "theme.h"
 #include "voice.h"
+#include "weather.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -117,6 +119,7 @@ static void run_event(const char *ev)
     else if (ev[0] == 'V') room_db = (float)atof(ev + 1);
     else if (ev[0] == 'Q') blowing = !blowing, room_db = room_db < 0 ? 30 : room_db;
     else if (ev[0] == 'J') shell_battery(atoi(ev + 1), strchr(ev, '+') != NULL);
+    else if (ev[0] == 'w') weather_demo(ev[1] ? ev[1] - '0' : 1); /* W is walking */
     else if (ev[0] == 'W') walking = !walking, walk_g = (float)atof(ev + 1);
     else if (ev[0] == 'p') shell_button(atoi(ev + 1)), shell_button_up(atoi(ev + 1));
     else if (ev[0] == 'n' && pip_find_mood(ev + 1) >= 0) pip_set_mood(pip_find_mood(ev + 1));
@@ -331,9 +334,9 @@ int main(int argc, char **argv)
            in.fun, in.love, in.walk, in.day_mood);
     pet_why_t why;
     int base = pet_mood_why(pip_pet(), 0, &why);
-    printf("status: mood=%s reaction=%s steps=%d face_down=%d asleep=%d auto=%d screen=%s theme=%d phone=%s shots=%d base=%s why=%d.%d display=%d eco=%d mic=%d %s\n",
+    printf("status: mood=%s reaction=%s steps=%d face_down=%d asleep=%d auto=%d screen=%s theme=%d phone=%s shots=%d base=%s why=%d.%d display=%d eco=%d mic=%d %s wx=%d feel=%d stale=%d\n",
            in.mood, in.reaction, in.steps, in.face_down, in.asleep, in.auto_mood, shell_where(), theme_index(),
            *fake_phone_last() ? fake_phone_last() : "-", fake_phone_shots(), pip_mood_name(base), why.kind, why.which, pip_display_on(), pip_eco_on(), pip_mic_wanted(),
-           fake_host_report());
+           fake_host_report(), weather_kind(), weather_feel(), weather_stale());
     return pclose(ff) ? 1 : 0;
 }

@@ -8,7 +8,14 @@
 #include "profile.h"
 #include "shell.h"
 #include "study.h"
+#include "charge.h"
 #include "theme.h"
+void weather_open(lv_obj_t *scr);
+void weather_close(void);
+void snake_open(lv_obj_t *scr);
+void snake_close(void);
+void mine_open_app(lv_obj_t *scr);
+void mine_close_app(void);
 #include "voice.h"
 #include <math.h>
 #include <stdio.h>
@@ -703,6 +710,14 @@ static void care_tick(lv_timer_t *t)
     lv_label_set_text(care.state, th_label(s));
 }
 
+static lv_obj_t *chime_lbl;
+static void care_chime(lv_event_t *e)
+{
+    charge_set_enabled(!charge_enabled());
+    lv_label_set_text(chime_lbl, th_label(charge_enabled() ? "зарядка: звук" : "зарядка: тихо"));
+    (void)e;
+}
+
 static void care_sound(lv_event_t *e)
 {
     lv_obj_t *b = lv_event_get_target(e);
@@ -743,7 +758,10 @@ static void care_open_term(lv_obj_t *scr, const char *const *names)
     care.nsound = care.nbody + th_pattern(care.tc + 60 + care.nbody, waves, 7, 366, 297, 5, 4, th->text);
     care.grid = th_cells(scr, care.tc, 60 + care.nsound);
     care_sound_cells();
-    th_footer(scr, TH_DOWN " назад", 365);
+    chime_lbl = th_text_at(scr, th->tiny, th->dim, charge_enabled() ? "зарядка: звук" : "зарядка: тихо", -1, 348);
+    lv_obj_add_flag(chime_lbl, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(chime_lbl, care_chime, LV_EVENT_CLICKED, NULL);
+    th_footer(scr, TH_DOWN " назад", 400);
     care.fill = lv_timer_create(care_fill, 40, NULL);
 }
 
@@ -778,6 +796,10 @@ static void care_open(lv_obj_t *scr)
     th_button(row, "Кормить", true, care_feed);
     th_button(row, "Играть", false, care_play);
     th_button(row, voice_volume() > 0 ? LV_SYMBOL_AUDIO : LV_SYMBOL_CLOSE, false, care_sound);
+    chime_lbl = th_text(scr, th->small, th->dim, charge_enabled() ? "зарядка: звук" : "зарядка: тихо");
+    lv_obj_align(chime_lbl, LV_ALIGN_TOP_MID, 0, 408);
+    lv_obj_add_flag(chime_lbl, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(chime_lbl, care_chime, LV_EVENT_CLICKED, NULL);
     care_tick(NULL);
     care.timer = lv_timer_create(care_tick, 500, NULL);
 }
@@ -2185,7 +2207,8 @@ const app_t apps[] = {
     {.id = "remote", .name = "Пульт", .icon = ICON_REMOTE, .color = 0x5E5CE6, .open = phone_remote_open, .close = phone_remote_close,
      .button = phone_remote_button,
      .button_up = phone_remote_button_up, .imu = phone_remote_imu, .gyro = phone_remote_gyro, .awake = true},
-    /* 15th and last menu row (the six games below are not in the menu) */
+    {.id = "weather", .name = "Погода", .icon = ICON_WEATHER, .color = 0x5AC8FA, .open = weather_open, .close = weather_close, .awake = true},
+    /* last menu row: the games below are not in the menu */
     {.id = "study", .name = "Учёба", .icon = ICON_STUDY, .color = 0x64D2FF, .open = study_open, .close = study_close,
      .vertical = true, .awake = true},
     /* the games, listed by "games" and not in the menu */
@@ -2200,8 +2223,12 @@ const app_t apps[] = {
      .group = "games"},
     {.id = "maze", .name = "Лабиринт", .icon = ICON_MAZE, .open = mz_open, .close = mz_close, .imu = mz_imu, .button = mz_button,
      .group = "games"},
+    {.id = "snake", .name = "Змейка", .icon = ICON_SNAKE, .color = 0x34C759, .open = snake_open, .close = snake_close,
+     .vertical = true, .awake = true, .group = "games"},
+    {.id = "mine", .name = "Сапёр", .icon = ICON_MINE, .color = 0xFF9F0A, .open = mine_open_app, .close = mine_close_app,
+     .awake = true, .group = "games"},
 };
 const int app_total = sizeof apps / sizeof apps[0];
-const int app_count = app_total - 6; /* the games above are not in the menu */
+const int app_count = app_total - 8; /* the games above are not in the menu */
 
 void apps_init(void) { lv_timer_create(timer_watch, 250, NULL); }

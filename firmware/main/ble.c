@@ -29,6 +29,7 @@
 #include "phone.h"
 #include "study.h"
 #include "study_rx.h"
+#include "weather.h"
 #include "esp_heap_caps.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
@@ -656,6 +657,7 @@ static void ui_gb_gone(void *a)
     (void)a;
     phone_note_gone(gbnote.id);
 }
+static void ui_gb_weather(void *a);
 static void ui_gb_call(void *a)
 {
     (void)a;
@@ -725,8 +727,14 @@ static void gb_apply(const char *json)
         json_str(json_key(json, "number"), gbnote.app, sizeof gbnote.app);
         gbnote.end = !strcmp(cmd, "end") || !strcmp(cmd, "reject");
         ui(ui_gb_call, NULL);
+    } else if (!strcmp(kind, "weather")) {
+        static char body[700];
+        snprintf(body, sizeof body, "%s", json);
+        ui(ui_gb_weather, body);
     }
 }
+
+static void ui_gb_weather(void *a) { weather_apply(a); }
 
 static void gb_time(const char *s)
 {
@@ -784,7 +792,7 @@ static void gb_hello(void)
     bool ch = false;
     int pct = shell_battery_level(&ch);
     char line[72];
-    gb_send("{\"t\":\"ver\",\"fw\":\"1.3.1\",\"hw\":\"Pip\"}\r\n");
+    gb_send("{\"t\":\"ver\",\"fw\":\"1.3.2\",\"hw\":\"Pip\"}\r\n");
     snprintf(line, sizeof line, "{\"t\":\"status\",\"bat\":%d,\"chg\":%d}\r\n", pct < 0 ? 0 : pct, ch ? 1 : 0);
     gb_send(line);
 }
