@@ -1,5 +1,6 @@
 #include "shell.h"
 #include "charge.h"
+#include "ring.h"
 #include "weather.h"
 #include "doodle.h"
 #include "phone.h"
@@ -29,7 +30,7 @@ LV_FONT_DECLARE(font_bat_18)
 #define LENS_H 56
 
 static struct {
-    lv_obj_t *pip_scr, *menu_scr, *app_scr, *name;
+    lv_obj_t *pip_scr, *menu_scr, *app_scr, *name, *hint;
     lv_obj_t *icons[24], *rows[24], *marker;
     lv_obj_t *bat, *bat_body, *bat_fill, *bat_nub, *bat_pct, *bat_bolt; /* charge at the top of the menu */
     bool updating;            /* shell_updating(): the screen stays lit until the reset */
@@ -460,10 +461,75 @@ static void list_input(lv_event_code_t code, lv_point_t p)
 
 /* ---------- the menu screen ---------- */
 
+#define RING_R 176.f
+static const char *app_hint(const char *id)
+{
+    static const struct { const char *id, *hint; } h[] = {
+        {"clock", "время"}, {"care", "еда и голос"}, {"qr", "ваши ссылки"}, {"noise", "громкость вокруг"},
+        {"timer", "обратный отсчёт"}, {"stopwatch", "круги"}, {"torch", "яркий экран"}, {"games", "змейка и сапёр"},
+        {"style", "оформление"}, {"notify", "с телефона"}, {"music", "плеер"}, {"camera", "спуск затвора"},
+        {"bt", "связь"}, {"remote", "слайды"}, {"weather", "с телефона"}, {"study", "конспект"},
+    };
+    for (unsigned i = 0; i < sizeof h / sizeof h[0]; i++)
+        if (!strcmp(h[i].id, id)) return h[i].hint;
+    return "";
+}
+
+static void ring_layout(void)
+{
+    int n = sh.n > 0 ? sh.n : 1, focus = ring_focus(sh.pos, n), i;
+    for (i = 0; i < app_count; i++) {
+        float a, r, x, y, sz;
+        lv_obj_t *img = sh.icons[i];
+        if (i >= n) { lv_obj_add_flag(img, LV_OBJ_FLAG_HIDDEN); continue; }
+        a = ring_angle(i, sh.pos, n);
+        r = (i == focus) ? RING_R - 36.f : RING_R; /* the chosen one sits in, clear of the battery */
+        x = sinf(a) * r;
+        y = -cosf(a) * r;
+        sz = (i == focus) ? 104.f : 58.f;
+        lv_obj_remove_flag(img, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_pos(img, (int32_t)(SCR / 2 + x - ICON / 2), (int32_t)(SCR / 2 + y - ICON / 2));
+        lv_image_set_scale(img, (uint32_t)(256 * sz / ICON));
+        lv_obj_set_style_opa(img, i == focus ? LV_OPA_COVER : LV_OPA_70, 0);
+    }
+    lv_label_set_text(sh.name, th_label(apps[focus].name));
+    lv_obj_set_style_opa(sh.name, LV_OPA_COVER, 0);
+    lv_obj_align(sh.name, LV_ALIGN_CENTER, 0, -16);
+    if (sh.hint) {
+        lv_label_set_text(sh.hint, th_label(app_hint(apps[focus].id)));
+        lv_obj_align(sh.hint, LV_ALIGN_CENTER, 0, 22);
+        lv_obj_remove_flag(sh.hint, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void ring_input(lv_event_code_t code, lv_point_t p)
+{
+    float dx = p.x - SCR / 2.0f, dy = p.y - SCR / 2.0f, rad = sqrtf(dx * dx + dy * dy);
+    if (code == LV_EVENT_PRESSED) sh.drag_from = sh.pos;
+    else if (code == LV_EVENT_PRESSING && rad > 90) {
+        float a0 = atan2f(sh.last.x - SCR / 2.0f, -(sh.last.y - SCR / 2.0f));
+        float a1 = atan2f(dx, -dy), d = a1 - a0;
+        if (d > 3.1416f) d -= 6.2832f;
+        if (d < -3.1416f) d += 6.2832f;
+        sh.pos -= d / (6.28318530718f / (sh.n > 0 ? sh.n : 1));
+        ring_layout();
+    } else if (code == LV_EVENT_RELEASED) {
+        int down = p.y - sh.press.y, side = p.x - sh.press.x;
+        if (sh.press.y < 130 && down > 70 && abs(side) < 80) { snap_to(roundf(sh.pos)); shell_home(); return; }
+        if (abs(side) < 18 && abs(down) < 18) {
+            int f = ring_focus(sh.pos, sh.n);
+            float a = ring_angle(f, sh.pos, sh.n), cx = SCR / 2 + sinf(a) * (RING_R - 36), cy = SCR / 2 - cosf(a) * (RING_R - 36);
+            if (rad < 78 || hypotf(p.x - cx, p.y - cy) < 58) { open_app(sh.lo + f); return; }
+        }
+        snap_to((float)ring_focus(sh.pos, sh.n));
+    }
+}
+
 static void layout(void)
 {
     if (sh.style == MENU_HONEYCOMB) hex_layout();
     else if (sh.style == MENU_CAROUSEL) car_layout();
+    else if (sh.style == MENU_RING) ring_layout();
     else list_layout();
 }
 
@@ -475,12 +541,26 @@ static void menu_input(lv_event_t *e)
     if (code == LV_EVENT_PRESSED) sh.press = p, sh.press_tick = lv_tick_get();
     if (sh.style == MENU_HONEYCOMB) hex_input(code, p);
     else if (sh.style == MENU_CAROUSEL) car_input(code, p);
+    else if (sh.style == MENU_RING) ring_input(code, p);
     else list_input(code, p);
     sh.last = p, sh.last_tick = lv_tick_get();
 }
 
+static int menu_pick = -1;
+static void (*menu_save)(void);
+void shell_on_menu(void (*cb)(void)) { menu_save = cb; }
+int shell_menu_pick(void) { return menu_pick; }
+void shell_menu_load(int style) { menu_pick = style < 0 || style > MENU_RING ? -1 : style; }
+void shell_choose_menu(int style)
+{
+    shell_menu_load(style);
+    shell_set_menu_style(menu_pick < 0 ? th->menu : menu_pick);
+    if (menu_save) menu_save();
+}
+
 void shell_set_menu_style(int style)
 {
+    if (style < 0 || style > MENU_RING) style = MENU_LIST;
     sh.style = style;
     sh.vx = sh.vy = 0;
     if (style != MENU_LIST) icons_build();
@@ -494,7 +574,13 @@ void shell_set_menu_style(int style)
     lv_obj_set_flag(sh.lens, LV_OBJ_FLAG_HIDDEN, !list);
     lv_obj_set_flag(sh.chrome, LV_OBJ_FLAG_HIDDEN, !(list && TH_TERMINAL));
     lv_obj_set_flag(sh.name, LV_OBJ_FLAG_HIDDEN, list);
-    lv_obj_align(sh.name, LV_ALIGN_TOP_MID, 0, style == MENU_HONEYCOMB ? 396 : CAR_Y + ICON / 2 + 22);
+    if (sh.hint) {
+        lv_obj_set_flag(sh.hint, LV_OBJ_FLAG_HIDDEN, style != MENU_RING);
+        lv_obj_set_style_text_font(sh.hint, th->small, 0);
+        lv_obj_set_style_text_color(sh.hint, lv_color_hex(th->dim), 0);
+    }
+    if (sh.bat) lv_obj_set_flag(sh.bat, LV_OBJ_FLAG_HIDDEN, style == MENU_RING);
+    lv_obj_align(sh.name, LV_ALIGN_TOP_MID, 0, style == MENU_HONEYCOMB ? 396 : style == MENU_RING ? 200 : CAR_Y + ICON / 2 + 22);
     lv_obj_set_style_text_font(sh.name, style == MENU_HONEYCOMB ? th->small : th->body, 0);
     if (list) sh.pos = (float)list_middle(), sh.tick_row = list_middle(); /* no click for setting it */
     layout();
@@ -560,7 +646,7 @@ static void restyle_menu(void)
         lv_obj_set_style_bg_color(sh.bat_nub, lv_color_hex(th->dim), 0);
         lv_obj_set_style_text_font(sh.bat_bolt, th->small, 0);
     }
-    shell_set_menu_style(th->menu);
+    shell_set_menu_style(menu_pick < 0 ? th->menu : menu_pick);
 }
 
 /* load a screen: the terminal scans it in top-down, the other themes slide or fade */
@@ -714,7 +800,8 @@ void shell_button(int id)
         if (id == PIP_BTN_PWR) show_menu(LV_SCREEN_LOAD_ANIM_FADE_IN);
         else pip_meet();
     } else if (now == sh.menu_scr) {
-        if (id == PIP_BTN_PWR) open_app(sh.style == MENU_HONEYCOMB ? hex_focus() : sh.style == MENU_LIST ? sh.lo + list_middle() : car_middle());
+        if (id == PIP_BTN_PWR) open_app(sh.style == MENU_HONEYCOMB ? hex_focus() : sh.style == MENU_LIST ? sh.lo + list_middle()
+                                        : sh.style == MENU_RING ? sh.lo + ring_focus(sh.pos, sh.n) : car_middle());
         else if (sh.group) group_leave(); /* out of the games first */
         else shell_home();
     } else if (sh.open >= 0) {
@@ -819,6 +906,9 @@ void shell_create(void)
     lv_obj_set_style_bg_opa(sh.marker, LV_OPA_COVER, 0);
     lv_obj_align(sh.marker, LV_ALIGN_LEFT_MID, 62, 0);
     sh.name = lv_label_create(sh.menu_scr);
+    sh.hint = lv_label_create(sh.menu_scr);
+    lv_obj_set_style_text_color(sh.hint, lv_color_hex(0xA3A09A), 0);
+    lv_obj_add_flag(sh.hint, LV_OBJ_FLAG_HIDDEN);
     sh.bat = lv_obj_create(sh.menu_scr); /* body, fill, digits, bolt; the nub sits on the right */
     lv_obj_remove_style_all(sh.bat);
     lv_obj_set_size(sh.bat, BAT_BODY_W + 8, BAT_BODY_H);

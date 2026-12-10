@@ -252,8 +252,10 @@ static void react(int mood, float secs, const char *name)
     s.react_left = secs;
     s.react_name = name;
     if (!fresh) return; /* petting refreshes the same reaction every frame */
+    /* Plug-in stays a happy face. The only sound is the user's clip (charge.c); the old "nom" is gone. */
+    if (name && !strcmp(name, "charging")) return;
     static const struct { const char *name; int sound; } said[] = {
-        {"yum", VOICE_NOM}, {"charging", VOICE_NOM}, {"blown", VOICE_OH}, {"too full", VOICE_BURP}, {"dislikes you", VOICE_HMPH}, {"time's up", VOICE_ALARM},
+        {"yum", VOICE_NOM}, {"blown", VOICE_OH}, {"too full", VOICE_BURP}, {"dislikes you", VOICE_HMPH}, {"time's up", VOICE_ALARM},
         {"fed up", VOICE_GROWL}, {"pet", VOICE_PURR}, {"meet", VOICE_HM}, {"face down", VOICE_YAWN}, {"won", VOICE_HAPPY}, {"lost", VOICE_SAD},
     };
     for (unsigned i = 0; i < sizeof said / sizeof said[0]; i++)

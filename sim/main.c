@@ -35,6 +35,7 @@
 #include "study.h"
 #include "theme.h"
 #include "voice.h"
+#include "charge.h"
 #include "weather.h"
 #include <math.h>
 #include <stdio.h>
@@ -213,7 +214,8 @@ static void run_event(const char *ev)
     else if (ev[0] == 'P') shell_button(PIP_BTN_PWR);
     else if (ev[0] == 'Z') shell_updating();
     else if (ev[0] == 'E') pip_eco(atoi(ev + 1) != 0);
-    else if (ev[0] == 'Y') shell_set_menu_style((shell_menu_style() + 1) % 3);
+    else if (ev[0] == 'Y') shell_set_menu_style(ev[1] ? ev[1] - '0' : (shell_menu_style() + 1) % 4);
+    else if (ev[0] == 'c') charge_set_enabled(ev[1] != '0');
     else if (ev[0] == 'H') shell_set_theme(atoi(ev + 1));
     else if (ev[0] == 'L' || ev[0] == 'N' || ev[0] == 'C' || ev[0] == 'M') fake_phone(ev[0], atoi(ev + 1)); /* the fake iPhone */
     else if (ev[0] == 'T') clock_jump += atof(ev + 1) * 3600;

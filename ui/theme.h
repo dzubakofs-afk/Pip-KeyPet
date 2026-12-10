@@ -30,6 +30,7 @@ uint32_t th_off(void);
 
 /* helpers the apps share */
 const char *th_label(const char *text);              /* upper-cased when the theme writes in capitals */
+void th_user(lv_obj_t *label, const char *text);     /* someone else's words: proportional, mixed case */
 lv_obj_t *th_text(lv_obj_t *parent, const lv_font_t *font, uint32_t color, const char *text);
 lv_obj_t *th_button(lv_obj_t *parent, const char *text, bool primary, lv_event_cb_t cb);
 void th_screen(lv_obj_t *scr);                        /* background colour and the dot grid */

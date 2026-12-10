@@ -17,12 +17,18 @@ static int at(int x, int y) { return y * MINE_N + x; }
 
 static void place(int sx, int sy)
 {
-    int n = 0, x, y, k;
-    while (n < MINE_BOMBS) {
+    int n = 0, x, y, k, spins = 0;
+    while (n < MINE_BOMBS && spins < 400) {
+        spins++;
         x = (int)(rnd() % MINE_N), y = (int)(rnd() % MINE_N);
         if ((x == sx && y == sy) || m.bomb[at(x, y)]) continue;
         m.bomb[at(x, y)] = 1, n++;
     }
+    for (y = 0; n < MINE_BOMBS && y < MINE_N; y++)
+        for (x = 0; n < MINE_BOMBS && x < MINE_N; x++) {
+            if ((x == sx && y == sy) || m.bomb[at(x, y)]) continue;
+            m.bomb[at(x, y)] = 1, n++;
+        }
     for (y = 0; y < MINE_N; y++)
         for (x = 0; x < MINE_N; x++) {
             int c = 0;
@@ -36,17 +42,27 @@ static void place(int sx, int sy)
     m.placed = 1;
 }
 
-static void flood(int x, int y)
+static void flood(int sx, int sy)
 {
-    int i, k;
-    if (x < 0 || y < 0 || x >= MINE_N || y >= MINE_N) return;
-    i = at(x, y);
+    uint8_t qx[MINE_N * MINE_N], qy[MINE_N * MINE_N];
+    int h = 0, t = 0, i, k;
+    if (sx < 0 || sy < 0 || sx >= MINE_N || sy >= MINE_N) return;
+    i = at(sx, sy);
     if (m.open[i] || m.flag[i] || m.bomb[i]) return;
     m.open[i] = 1, m.opened++;
-    if (m.num[i]) return;
-    for (k = 0; k < 9; k++) {
-        int nx = x + k % 3 - 1, ny = y + k / 3 - 1;
-        if (k != 4) flood(nx, ny);
+    qx[t] = (uint8_t)sx, qy[t] = (uint8_t)sy, t++;
+    while (h < t) {
+        int x = qx[h], y = qy[h];
+        h++;
+        if (m.num[at(x, y)]) continue;
+        for (k = 0; k < 9; k++) {
+            int nx = x + k % 3 - 1, ny = y + k / 3 - 1, j;
+            if (k == 4 || nx < 0 || ny < 0 || nx >= MINE_N || ny >= MINE_N) continue;
+            j = at(nx, ny);
+            if (m.open[j] || m.flag[j] || m.bomb[j] || t >= MINE_N * MINE_N) continue;
+            m.open[j] = 1, m.opened++;
+            qx[t] = (uint8_t)nx, qy[t] = (uint8_t)ny, t++;
+        }
     }
 }
 

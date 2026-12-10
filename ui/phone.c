@@ -276,6 +276,17 @@ static bool sensitive(const char *app, const char *title, const char *text)
 static const char *glance_title(const note_t *n) { return privacy == PHONE_PRIV_OPEN && !n->secret ? n->title : "новое уведомление"; }
 static const char *glance_text(const note_t *n) { return privacy == PHONE_PRIV_OPEN && !n->secret ? n->text : ""; }
 
+static void user_box(lv_obj_t *l, const char *text, int w, int lines)
+{
+    LV_FONT_DECLARE(font_study_24);
+    th_user(l, text);
+    lv_obj_set_width(l, w);
+    if (lines > 0) {
+        lv_obj_set_height(l, lv_font_get_line_height(&font_study_24) * lines + 2);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    } else lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+}
+
 static void banner_show(const note_t *n)
 {
     banner_hide();
@@ -289,11 +300,10 @@ static void banner_show(const note_t *n)
     snprintf(t, sizeof t, "%s // сейчас", n->app);
     lv_obj_t *l = th_text_at(b, th->tiny_bold, th->dim, t, 29, 6);
     lv_obj_set_width(l, 240), lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
-    l = th_text_at(b, th->button ? th->button : th->small, th->text, glance_title(n), 12, 30);
-    lv_obj_set_width(l, 254), lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
-    l = th_text_at(b, th->tiny, th->dim, glance_text(n), 12, 60);
-    lv_obj_set_width(l, 254), lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
-    lv_obj_set_height(l, lv_font_get_line_height(th->tiny));
+    l = th_text_at(b, th->button ? th->button : th->small, th->text, "", 12, 30);
+    user_box(l, glance_title(n), 254, 1);
+    l = th_text_at(b, th->tiny, th->dim, "", 12, 58);
+    user_box(l, glance_text(n), 254, 1);
     /* drops in like a scan, top down */
     lv_anim_t a;
     lv_anim_init(&a);
@@ -535,8 +545,8 @@ static void nt_build(void)
         char t[64];
         snprintf(t, sizeof t, "%s // %02d:%02d", n->app, n->hour, n->min);
         th_header(scr, t, 40);
-        lv_obj_t *l = th_text_at(scr, th->body, th->text, n->secret ? "скрыто" : n->title, 83, 86); /* one column of 300 px, centred */
-        lv_obj_set_width(l, 300), lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+        lv_obj_t *l = th_text_at(scr, th->body, th->text, "", 83, 86); /* one column of 300 px, centred */
+        user_box(l, n->secret ? "скрыто" : n->title, 300, 2);
         /* the whole text in a window that scrolls with the finger; a thin bar shows where you are */
         lv_obj_t *win = lv_obj_create(scr);
         lv_obj_remove_style_all(win);
@@ -549,10 +559,9 @@ static void nt_build(void)
         lv_obj_set_style_bg_color(win, lv_color_hex(th->dim), LV_PART_SCROLLBAR);
         lv_obj_set_style_radius(win, th->radius ? 2 : 0, LV_PART_SCROLLBAR);
         lv_obj_set_style_pad_right(win, 8, 0);
-        l = th_text_at(win, th->small, n->secret ? th->dim : th->text, n->secret ? "код, пароль или банк: смотри на телефоне" : n->text, 0, 2);
-        lv_obj_set_width(l, 292);
-        lv_obj_set_style_text_line_space(l, 6, 0);
-        lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+        l = th_text_at(win, th->small, n->secret ? th->dim : th->text, "", 0, 2);
+        user_box(l, n->secret ? "код, пароль или банк: смотри на телефоне" : n->text, 292, 0);
+        lv_obj_set_style_text_line_space(l, 4, 0);
         th_button_at(scr, 128, 300, 210, hint(TH_UP, "прочитано"), true, nt_read);
         footer(scr, TH_DOWN " назад", 365);
         return;
@@ -587,8 +596,8 @@ static void nt_build(void)
         snprintf(t, sizeof t, "%s // %02d:%02d", n->app, n->hour, n->min);
         lv_obj_t *top = th_text_at(r, th->tiny, th_mute(), t, 45, 6); /* child 2 */
         lv_obj_set_size(top, 222, lv_font_get_line_height(th->tiny_bold)), lv_label_set_long_mode(top, LV_LABEL_LONG_DOT);
-        lv_obj_t *bottom = th_text_at(r, th->small, th->dim, glance_title(n), 45, 28); /* child 3 */
-        lv_obj_set_size(bottom, 222, lv_font_get_line_height(th->button ? th->button : th->small)), lv_label_set_long_mode(bottom, LV_LABEL_LONG_DOT);
+        lv_obj_t *bottom = th_text_at(r, th->small, th->dim, "", 45, 28); /* child 3 */
+        user_box(bottom, glance_title(n), 222, 1);
     }
     int count = ph.n < 12 ? ph.n : 12, top = SCR / 2 - (count * 11 - 2) / 2;
     for (int i = 0; i < count; i++) nt.cells[i] = (th_cell_t){405, (int16_t)(top + i * 11), 9, 9, th_off()};
@@ -756,8 +765,11 @@ static void mu_update(lv_timer_t *t)
     if (strcmp(s, mu.shown)) { /* the text only when it changes: a new text restarts the running line */
         strcpy(mu.shown, s);
         lv_label_set_text(mu.head, th_label(!(playing || !has) ? "музыка // пауза" : keys ? (TH_TERMINAL ? "пип-01 // android" : "музыка // android") : TH_TERMINAL ? "пип-01 // музыка" : "музыка"));
-        lv_label_set_text(mu.title, th_label(has ? ph.tr.title : keys ? "кнопки" : "ничего не играет"));
-        lv_label_set_text(mu.artist, has ? th_label(ph.tr.artist) : keys ? th_label("игра · трек · громкость") : "");
+        if (has) th_user(mu.title, ph.tr.title), th_user(mu.artist, ph.tr.artist);
+        else {
+            lv_label_set_text(mu.title, th_label(keys ? "кнопки" : "ничего не играет"));
+            lv_label_set_text(mu.artist, keys ? th_label("игра · трек · громкость") : "");
+        }
         lv_obj_set_style_text_color(mu.title, lv_color_hex(playing || !has ? th->text : th->dim), 0);
         if (mu.foot) lv_label_set_text(mu.foot, th_label(playing ? TH_UP " пауза   " TH_DOWN " назад" : TH_UP " играть   " TH_DOWN " назад"));
     }

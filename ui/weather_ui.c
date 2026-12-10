@@ -2,8 +2,9 @@
 #include "theme.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
-static lv_obj_t *card, *temp_l, *txt_l, *meta_l, *hint, *icon;
+static lv_obj_t *card, *temp_l, *txt_l, *city_l, *meta_l, *hint, *icon;
 static lv_draw_buf_t *ibuf;
 
 void weather_paint_icon(lv_obj_t *c, int kind)
@@ -34,10 +35,28 @@ void weather_paint_icon(lv_obj_t *c, int kind)
         }
 }
 
+static void city_fit(char *dst, int cap, const char *loc)
+{
+    const char *comma;
+    if (!loc) loc = "";
+    comma = strchr(loc, ',');
+    if (comma && comma > loc && strlen(loc) > 16) snprintf(dst, cap, "%.*s", (int)(comma - loc), loc);
+    else snprintf(dst, cap, "%s", loc);
+}
+
+static void two_lines(lv_obj_t *l, int w)
+{
+    LV_FONT_DECLARE(font_study_24);
+    lv_obj_set_width(l, w);
+    lv_obj_set_height(l, lv_font_get_line_height(&font_study_24) * 2 + 2);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+}
+
 static void refresh(void)
 {
     const weather_disk_t *g;
-    char b[16], m[160];
+    char b[16], city[64], m[120];
     int stale, kind;
     if (!card) return;
     g = weather_get();
@@ -46,11 +65,13 @@ static void refresh(void)
     if (icon) weather_paint_icon(icon, kind == WX_NONE ? WX_CLOUD : kind);
     lv_obj_set_style_opa(temp_l, LV_OPA_COVER, 0);
     lv_obj_set_style_opa(txt_l, LV_OPA_COVER, 0);
+    lv_obj_set_style_opa(city_l, LV_OPA_COVER, 0);
     lv_obj_set_style_opa(meta_l, LV_OPA_COVER, 0);
     lv_obj_set_style_opa(icon, LV_OPA_COVER, 0);
     if (!weather_has()) {
         lv_label_set_text(temp_l, "");
-        lv_label_set_text(txt_l, "");
+        th_user(txt_l, "");
+        th_user(city_l, "");
         lv_label_set_text(meta_l, "");
         lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, 170);
         lv_obj_remove_flag(hint, LV_OBJ_FLAG_HIDDEN);
@@ -59,20 +80,23 @@ static void refresh(void)
     lv_obj_add_flag(hint, LV_OBJ_FLAG_HIDDEN);
     snprintf(b, sizeof b, "%d°", g->temp_c);
     lv_label_set_text(temp_l, b);
-    lv_label_set_text(txt_l, th_label(g->txt[0] ? g->txt : "погода"));
+    th_user(txt_l, g->txt[0] ? g->txt : "погода");
+    city_fit(city, sizeof city, g->loc);
+    th_user(city_l, city);
     if (g->hi_c || g->lo_c)
-        snprintf(m, sizeof m, "%s\nвлажн. %d%%   ветер %d.%d\n%d° … %d°", g->loc, g->hum < 0 ? 0 : g->hum,
+        snprintf(m, sizeof m, "влажн. %d%%   ветер %d.%d\n%d° … %d°", g->hum < 0 ? 0 : g->hum,
                  g->wind_x10 / 10, abs(g->wind_x10 % 10), g->lo_c, g->hi_c);
     else
-        snprintf(m, sizeof m, "%s\nвлажн. %d%%   ветер %d.%d", g->loc, g->hum < 0 ? 0 : g->hum, g->wind_x10 / 10, abs(g->wind_x10 % 10));
+        snprintf(m, sizeof m, "влажн. %d%%   ветер %d.%d", g->hum < 0 ? 0 : g->hum, g->wind_x10 / 10, abs(g->wind_x10 % 10));
     lv_label_set_text(meta_l, th_label(m));
     if (stale) {
         lv_obj_set_style_opa(temp_l, LV_OPA_40, 0);
         lv_obj_set_style_opa(txt_l, LV_OPA_40, 0);
+        lv_obj_set_style_opa(city_l, LV_OPA_40, 0);
         lv_obj_set_style_opa(meta_l, LV_OPA_40, 0);
         lv_obj_set_style_opa(icon, LV_OPA_40, 0);
         lv_label_set_text(hint, th_label("данные старше 3 часов"));
-        lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, 330);
+        lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, 340);
         lv_obj_remove_flag(hint, LV_OBJ_FLAG_HIDDEN);
     }
 }
@@ -85,9 +109,13 @@ void weather_open(lv_obj_t *scr)
     icon = lv_canvas_create(scr);
     lv_canvas_set_draw_buf(icon, ibuf);
     lv_obj_align(icon, LV_ALIGN_TOP_MID, -78, 112);
-    temp_l = th_text_at(scr, th->body, th->text, "", -1, 118);
-    txt_l = th_text_at(scr, th->body, th->text, "", -1, 188);
-    meta_l = th_text_at(scr, th->small, th->dim, "", -1, 240);
+    temp_l = th_text_at(scr, th->body, th->text, "", -1, 112);
+    txt_l = th_text_at(scr, th->body, th->text, "", -1, 168);
+    two_lines(txt_l, 300);
+    city_l = th_text_at(scr, th->body, th->text, "", -1, 228);
+    two_lines(city_l, 280);
+    lv_obj_set_height(city_l, lv_font_get_line_height(lv_obj_get_style_text_font(city_l, 0)));
+    meta_l = th_text_at(scr, th->small, th->dim, "", -1, 268);
     hint = th_text_at(scr, th->small, th->dim, "Нет погоды. В Gadgetbridge включите источник, например Breezy Weather.", -1, 170);
     lv_obj_set_width(hint, 280);
     lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);

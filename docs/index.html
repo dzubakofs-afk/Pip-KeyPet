@@ -201,6 +201,14 @@ details p{margin:8px 0 0}
             <div class="range"><input type="range" id="bright" min="10" max="100" step="5" value="80"><output id="brightOut">80%</output></div></div>
           <div><label for="theme">Оформление</label>
             <select id="theme"><option value="1">Приборка — строгое, с оранжевым</option><option value="3">Диагностика — ретро-терминал</option></select></div>
+          <div><label for="menu">Как листается меню</label>
+            <select id="menu">
+              <option value="-1">Как в оформлении</option>
+              <option value="0">Соты</option>
+              <option value="1">Карусель</option>
+              <option value="2">Список</option>
+              <option value="3">Кольцо по краю</option>
+            </select></div>
         </div>
 
         <div class="card">
@@ -285,6 +293,11 @@ details p{margin:8px 0 0}
           <h3>Режим разработчика</h3>
           <p class="muted">Каркас глаз, взгляд, области перерисовки и цифры поверх Пипа, прямо на экране брелока.</p>
           <div class="row"><button id="devOn">Включить</button><button id="devOff">Выключить</button></div>
+        </div>
+        <div class="card wide">
+          <h3>Последний сбой</h3>
+          <p class="muted">Причина перезагрузки и, если Пип упал, адреса из стека. Питание их стирает. Пришлите эту строку, если игра снова перезагружает брелок.</p>
+          <p id="crash">—</p>
         </div>
         <div class="card">
           <h3>Лог батареи</h3>
@@ -479,8 +492,10 @@ function fill() {
   $('power').value = [15, 30, 60, 120, 300, 0].includes(cfg.power) ? cfg.power : 30;
   $('bright').value = cfg.bright; $('brightOut').textContent = cfg.bright + '%';
   $('eco').checked = !!cfg.eco;
+  if ($('crash')) $('crash').textContent = cfg.crash || '—';
   $('chime').checked = cfg.chime !== 0;
   $('theme').value = cfg.theme; $('privacy').value = cfg.privacy;
+  if ($('menu')) $('menu').value = cfg.menu === undefined ? '-1' : String(cfg.menu);
   $('os').value = cfg.os === 1 ? '1' : '0';
   for (const [f] of FEATS) $('f' + f).checked = !!cfg.feat[f];
   $('ver').textContent = cfg.ver || '—';
@@ -496,6 +511,7 @@ $('bright').onchange = e => send('bright ' + e.target.value);
 $('eco').onchange = e => send('eco ' + (e.target.checked ? 1 : 0));
 $('chime').onchange = e => send('chime ' + (e.target.checked ? 1 : 0));
 $('theme').onchange = e => send('theme ' + e.target.value);
+$('menu').onchange = e => send('menu ' + e.target.value);
 $('privacy').onchange = e => send('privacy ' + e.target.value);
 $('os').onchange = e => send('os ' + e.target.value);
 $('feats').onchange = e => send(`feat ${e.target.id.slice(1)} ${e.target.checked ? 1 : 0}`);

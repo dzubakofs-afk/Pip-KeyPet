@@ -30,6 +30,7 @@
 #include "study.h"
 #include "study_rx.h"
 #include "weather.h"
+#include "gbjson.h"
 #include "esp_heap_caps.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
@@ -591,49 +592,8 @@ static int json_int(const char *json, const char *key, int *out)
     return 1;
 }
 
-static void utf8_put(char *dst, int *n, int cap, unsigned cp)
-{
-    if (cp < 0x80) {
-        if (*n < cap - 1) dst[(*n)++] = (char)cp;
-    } else if (cp < 0x800) {
-        if (*n < cap - 2) dst[(*n)++] = (char)(0xC0 | cp >> 6), dst[(*n)++] = (char)(0x80 | (cp & 0x3F));
-    } else {
-        if (*n < cap - 3) dst[(*n)++] = (char)(0xE0 | cp >> 12), dst[(*n)++] = (char)(0x80 | (cp >> 6 & 0x3F)), dst[(*n)++] = (char)(0x80 | (cp & 0x3F));
-    }
-}
-
-static int hexv(int c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; }
-
-/* A JSON string or Espruino atob("...") into UTF-8. Gadgetbridge writes Cyrillic as \uXXXX. */
-static void json_str(const char *p, char *dst, int cap)
-{
-    int n = 0;
-    if (!p || cap < 1) return;
-    dst[0] = 0;
-    if (!strncmp(p, "atob(\"", 6)) p += 6; /* the bytes are already the text; copy until the quote */
-    else if (*p != '"') return;
-    else p++;
-    while (*p && *p != '"' && n < cap - 1) {
-        unsigned cp;
-        if (*p != '\\') { dst[n++] = *p++; continue; }
-        p++;
-        if (*p == 'u') {
-            int h = 0, i, v;
-            for (i = 1; i <= 4 && (v = hexv(p[i])) >= 0; i++) h = h << 4 | v;
-            if (i != 5) break;
-            cp = (unsigned)h, p += 5;
-        } else if (*p == 'x') {
-            int a = hexv(p[1]), b = hexv(p[2]);
-            if (a < 0 || b < 0) break;
-            cp = (unsigned)(a << 4 | b), p += 3;
-        } else if (*p == 'n') cp = '\n', p++;
-        else if (*p == 't') cp = '\t', p++;
-        else cp = (unsigned char)*p++;
-        if (cp >= 0x80) utf8_put(dst, &n, cap, cp);
-        else if (n < cap - 1) dst[n++] = (char)cp;
-    }
-    dst[n] = 0;
-}
+/* Every Gadgetbridge string: \uXXXX, surrogate pairs, and the usual escapes, then cut on a UTF-8 boundary. */
+static void json_str(const char *p, char *dst, int cap) { gb_json_str(p, dst, cap); }
 
 static struct { char title[64], artist[48]; int dur; float pos; bool playing, has; } gbmu;
 static struct { uint32_t id; char app[24], title[80], text[200]; int end; } gbnote;
@@ -695,14 +655,14 @@ static void gb_apply(const char *json)
         json_str(json_key(json, "src"), gbnote.app, sizeof gbnote.app);
         {
             /* Title is at most 80 Java chars, the body 400 (Gadgetbridge cropToLength). Cyrillic arrives as \uXXXX. */
-            char title[320];
-            char *body = heap_caps_malloc(1600, MALLOC_CAP_SPIRAM);
+            char title[400]; /* 80 Java chars, an emoji is 4 UTF-8 bytes: decode, then cut */
+            char *body = heap_caps_malloc(1800, MALLOC_CAP_SPIRAM);
             char *note = heap_caps_malloc(STUDY_TEXT_MAX + 1, MALLOC_CAP_SPIRAM);
             int append = 0, n = -1;
             title[0] = 0;
             json_str(json_key(json, "title"), title, sizeof title);
             if (!title[0]) json_str(json_key(json, "subject"), title, sizeof title);
-            if (body) json_str(json_key(json, "body"), body, 1600);
+            if (body) json_str(json_key(json, "body"), body, 1800);
             if (note) n = study_from_notify(title, body ? body : "", note, STUDY_TEXT_MAX + 1, &append);
             free(body);
             if (n >= 0 && note) {
@@ -710,7 +670,7 @@ static void gb_apply(const char *json)
                 study_note_post(note, append, gbnote.id); /* NVS and the screen run on the debug task */
             } else {
                 free(note);
-                snprintf(gbnote.title, sizeof gbnote.title, "%s", title);
+                gb_utf8_fit(gbnote.title, sizeof gbnote.title, title);
                 json_str(json_key(json, "body"), gbnote.text, sizeof gbnote.text);
                 ui(ui_gb_note, NULL);
             }
@@ -728,7 +688,7 @@ static void gb_apply(const char *json)
         gbnote.end = !strcmp(cmd, "end") || !strcmp(cmd, "reject");
         ui(ui_gb_call, NULL);
     } else if (!strcmp(kind, "weather")) {
-        static char body[700];
+        static char body[2048]; /* escaped Cyrillic is 6 bytes a letter; decode happens after the copy */
         snprintf(body, sizeof body, "%s", json);
         ui(ui_gb_weather, body);
     }
@@ -792,7 +752,7 @@ static void gb_hello(void)
     bool ch = false;
     int pct = shell_battery_level(&ch);
     char line[72];
-    gb_send("{\"t\":\"ver\",\"fw\":\"1.3.2\",\"hw\":\"Pip\"}\r\n");
+    gb_send("{\"t\":\"ver\",\"fw\":\"1.3.3\",\"hw\":\"Pip\"}\r\n");
     snprintf(line, sizeof line, "{\"t\":\"status\",\"bat\":%d,\"chg\":%d}\r\n", pct < 0 ? 0 : pct, ch ? 1 : 0);
     gb_send(line);
 }

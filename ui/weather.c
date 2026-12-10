@@ -1,4 +1,5 @@
 #include "weather.h"
+#include "gbjson.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -85,19 +86,6 @@ static int num10(const char *p, int *out)
     return 1;
 }
 
-static void copy_str(const char *p, char *dst, int cap)
-{
-    int n = 0;
-    dst[0] = 0;
-    if (!p || *p != '"') return;
-    p++;
-    while (*p && *p != '"' && n < cap - 1) {
-        if (*p == '\\' && p[1]) p++;
-        dst[n++] = *p++;
-    }
-    dst[n] = 0;
-}
-
 static int to_c(int v) { return v >= 200 ? v - 273 : v; } /* Gadgetbridge sends Kelvin */
 
 bool weather_apply(const char *json)
@@ -119,8 +107,8 @@ bool weather_apply(const char *json)
     w.wind_x10 = (int16_t)wind;
     w.wdir = (int16_t)wdir;
     w.at = (int32_t)(now_s > 0 ? now_s : 0);
-    copy_str(field(json, "loc"), w.loc, sizeof w.loc);
-    copy_str(field(json, "txt"), w.txt, sizeof w.txt);
+    gb_json_str(field(json, "loc"), w.loc, sizeof w.loc);
+    gb_json_str(field(json, "txt"), w.txt, sizeof w.txt);
     w.has = 1;
     if (on_change) on_change();
     if (on_save) on_save();
@@ -149,6 +137,8 @@ void weather_demo(int which)
     int stale = which == 9;
     if (stale) which = 1;
     if (which == 1) j = "{\"t\":\"weather\",\"temp\":295,\"hum\":40,\"code\":800,\"txt\":\"clear\",\"wind\":2.0,\"wdir\":90,\"loc\":\"Almaty\",\"hi\":298,\"lo\":288}";
+    else if (which == 4) /* the real Gadgetbridge shape: Kelvin, and Cyrillic as \\uXXXX */
+        j = "{\"t\":\"weather\",\"temp\":267,\"hum\":91,\"code\":804,\"txt\":\"\\u041e\\u0431\\u043b\\u0430\\u0447\\u043d\\u043e\",\"wind\":4.6,\"wdir\":20,\"loc\":\"\\u041c\\u043e\\u0441\\u043a\\u0432\\u0430, \\u0420\\u043e\\u0441\\u0441\\u0438\\u044f\",\"hi\":268,\"lo\":264}";
     else if (which == 2) j = "{\"t\":\"weather\",\"temp\":281,\"hum\":90,\"code\":500,\"txt\":\"rain\",\"wind\":6.5,\"wdir\":200,\"loc\":\"Almaty\",\"hi\":284,\"lo\":278}";
     else if (which == 3) j = "{\"t\":\"weather\",\"temp\":265,\"hum\":70,\"code\":601,\"txt\":\"snow\",\"wind\":4.0,\"wdir\":20,\"loc\":\"Almaty\",\"hi\":268,\"lo\":260}";
     if (!j) return;

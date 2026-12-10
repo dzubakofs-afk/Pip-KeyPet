@@ -64,6 +64,15 @@ const char *th_label(const char *text)
     return out;
 }
 
+void th_user(lv_obj_t *label, const char *text)
+{
+    LV_FONT_DECLARE(font_study_24);
+    if (!label) return;
+    lv_obj_set_style_text_font(label, &font_study_24, 0);
+    lv_obj_set_style_text_letter_space(label, 0, 0);
+    lv_label_set_text(label, text ? text : "");
+}
+
 lv_obj_t *th_text(lv_obj_t *parent, const lv_font_t *font, uint32_t color, const char *text)
 {
     lv_obj_t *l = lv_label_create(parent);

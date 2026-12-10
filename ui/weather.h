@@ -11,8 +11,8 @@ enum { FEEL_NONE = 0, FEEL_SUN, FEEL_RAIN, FEEL_FROST, FEEL_HOT };
 typedef struct {
     int16_t temp_c, hi_c, lo_c, hum, wind_x10, wdir, code;
     int32_t at; /* unix seconds when it arrived, 0 if empty */
-    char loc[40];
-    char txt[48];
+    char loc[64];
+    char txt[96];
     uint8_t has;
     uint8_t pad;
 } weather_disk_t;

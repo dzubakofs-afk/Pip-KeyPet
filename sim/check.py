@@ -271,8 +271,10 @@ r = subprocess.run([os.path.join(os.path.dirname(sim), "maze_test")], capture_ou
 ok &= check("maze: perfect mazes, a steered ball gets out, never through a wall (maze_test)", r.returncode == 0, r.stderr.strip())
 for name, note in (("snake_test", "snake grows, ignores a U-turn, dies on a wall"),
                    ("mine_test", "first tap is safe, flags, win and loss"),
-                   ("charge_test", "charger chime is quiet, silent at boot, debounced"),
-                   ("weather_test", "Gadgetbridge weather parses Kelvin, goes stale, feels frost")):
+                   ("charge_test", "charger chime is the only plug-in sound, silent when off"),
+                   ("weather_test", "Gadgetbridge weather parses Kelvin and \\uXXXX"),
+                   ("gbjson_test", "\\uXXXX, surrogate emoji, study tag"),
+                   ("ring_test", "edge ring snaps the nearest icon to the top")):
     r = subprocess.run([os.path.join(os.path.dirname(sim), name)], capture_output=True, text=True)
     ok &= check(note + f" ({name})", r.returncode == 0, (r.stderr or r.stdout).strip())
 _, st = run("0.2:w1", 1.2)
@@ -281,6 +283,19 @@ _, st = run("0.2:w2", 1.2)
 ok &= check("fake weather: rain", st.get("feel") == "2", st)
 _, st = run("0.2:w9", 1.2)
 ok &= check("fake weather: older than 3 h is stale and has no feel", st.get("stale") == "1" and st.get("feel") == "0", st)
+_, st = run("0.2:Y3 0.5:P", 1.4, "ring")
+ok &= check("edge ring opens as the menu", st.get("screen") == "menu", st)
+def wav_peak(events):
+    import wave, array
+    wp = os.path.join(tmp, "plug.wav")
+    subprocess.run([sim, "--out", os.path.join(tmp, "plug.png"), "--wav", wp, "--secs", "1.2", "--events", events],
+                   check=True, capture_output=True)
+    w = wave.open(wp)
+    a = array.array("h")
+    a.frombytes(w.readframes(w.getnframes()))
+    return max(abs(s) for s in a) if a else 0
+ok &= check("plug-in plays one clip", wav_peak("0.2:J40 0.5:J40+") > 800, "quiet")
+ok &= check("chime off: plug-in is silent, including the old nom", wav_peak("0.05:c0 0.2:J40 0.5:J40+") < 200, "spoke")
 def blob(img):  # the ball: the only white thick enough for a 9x9 square (walls are 4-5 px)
     w = lambda x, y: img.getpixel((x, y)) > 200
     pts = [(x, y) for y in range(70, 400, 2) for x in range(70, 400, 2) if all(w(x + dx, y + dy) for dx in (-4, 0, 4) for dy in (-4, 0, 4))]

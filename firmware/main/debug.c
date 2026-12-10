@@ -29,6 +29,7 @@
 #include "study.h"
 #include "study_rx.h"
 #include "charge.h"
+#include "crash.h"
 #include "shell.h"
 #include "theme.h"
 #include "shell.h"
@@ -598,10 +599,10 @@ static void json_str(char *b, size_t n, const char *s) /* a JSON string, quoted,
 
 static void config(void) /* @C: everything the settings page shows */
 {
-    static char b[1600], t[260];
-    int n = snprintf(b, sizeof b, "@C {\"ver\":\"%s\",\"power\":%d,\"bright\":%d,\"eco\":%d,\"chime\":%d,\"theme\":%d,\"privacy\":%d,\"os\":%d,\"feat\":[",
+    static char b[2400], t[600];
+    int n = snprintf(b, sizeof b, "@C {\"ver\":\"%s\",\"power\":%d,\"bright\":%d,\"eco\":%d,\"chime\":%d,\"theme\":%d,\"menu\":%d,\"privacy\":%d,\"os\":%d,\"feat\":[",
                      esp_app_get_description()->version, pip_power_after(), settings_brightness(), pip_eco_on(), charge_enabled(), theme_index(),
-                     phone_privacy(), phone_os());
+                     shell_menu_pick(), phone_privacy(), phone_os());
     for (int f = 0; f < PIP_F_COUNT; f++) n += snprintf(b + n, sizeof b - n, "%s%d", f ? "," : "", pip_feature_on(f));
     const char *names[3] = {profile.first, profile.last, profile.org}, *keys[3] = {"first", "last", "org"};
     n += snprintf(b + n, sizeof b - n, "]");
@@ -614,7 +615,8 @@ static void config(void) /* @C: everything the settings page shows */
         json_str(t, sizeof t, l->handle), n += snprintf(b + n, sizeof b - n, "%s,", t);
         json_str(t, sizeof t, l->url), n += snprintf(b + n, sizeof b - n, "%s]", t);
     }
-    snprintf(b + n, sizeof b - n, "]}\n");
+    json_str(t, sizeof t, pip_crash_text());
+    snprintf(b + n, sizeof b - n, "],\"crash\":%s,\"stk\":%d}\n", t, pip_lvgl_stack_free());
     put(b);
 }
 
@@ -685,6 +687,7 @@ static void command(char *line)
     else if (!strcmp(c, "os") && n > 1) /* 0 / iphone, or 1 / android. The link drops so the peer pairs again on the new map */
         phone_set_os(!strcmp(arg[1], "android") || (strcmp(arg[1], "iphone") && a1 == 1.0f) ? PHONE_OS_ANDROID : PHONE_OS_IPHONE), settings_save();
     else if (!strcmp(c, "theme") && n > 1) shell_set_theme((int)a1);                   /* kept by main.c theme_keep */
+    else if (!strcmp(c, "menu") && n > 1) shell_choose_menu((int)a1);                  /* -1 follows the theme; 3 is the edge ring */
     else if (!strcmp(c, "demo")) {
         demo_s = (int)a1, demo_n = 0, demo_k = 0, demo_next = 0;
         for (int i = 2; i < n && demo_n < PIP_MOOD_COUNT; i++) demo_list[demo_n++] = atoi(arg[i]);

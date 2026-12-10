@@ -26,10 +26,17 @@ int main(void)
     charge_plugged(false, 3000);
     charge_plugged(true, 4000); /* inside 10 s */
     again = peak();
-    voice_set_volume(0);
+    while (voice_busy()) { int16_t b[400]; voice_render(b, 400); }
+    voice_set_volume(0.8f);
+    charge_set_enabled(false); /* the switch, not the mute: plug-in must be silent */
     charge_plugged(false, 20000);
     charge_plugged(true, 21000);
     quiet = peak();
+    voice_set_volume(0);
+    charge_set_enabled(true);
+    charge_plugged(false, 40000);
+    charge_plugged(true, 41000);
+    if (peak() > 200) { fprintf(stderr, "volume 0 still played\n"); return 1; }
     if (boot > 200) { fprintf(stderr, "boot played %d\n", boot); return 1; }
     if (play < 800) { fprintf(stderr, "plug silent %d\n", play); return 1; }
     if (again > play) { fprintf(stderr, "debounce restarted %d > %d\n", again, play); return 1; }

@@ -12,8 +12,12 @@ void shell_gyro(float gx, float gy, float gz, float dt); /* gyroscope in deg/s, 
 void shell_button(int id);                              /* top PIP_BTN_PWR = menu / open, bottom PIP_BTN_BOOT = back / meet */
 void shell_button_up(int id);                           /* a key let go (only the bottom one tells: the top is the PMU's) */
 const char *shell_where(void);                          /* "pip", "menu" or the open app's id */
-enum { MENU_HONEYCOMB, MENU_CAROUSEL, MENU_LIST };
-void shell_set_menu_style(int style);                   /* honeycomb, the first carousel, or a vertical list */
+enum { MENU_HONEYCOMB, MENU_CAROUSEL, MENU_LIST, MENU_RING };
+void shell_set_menu_style(int style);                   /* honeycomb, carousel, list, or the edge ring */
+void shell_choose_menu(int style);                      /* the owner's choice, kept; -1 follows the theme */
+void shell_menu_load(int style);                        /* restore, does not write NVS */
+int shell_menu_pick(void);                              /* -1 until they choose */
+void shell_on_menu(void (*cb)(void));
 void shell_set_theme(int theme);                        /* TH_* from theme.h: restyles the menu and the apps */
 int shell_menu_style(void);
 bool shell_open(const char *id);                        /* jump straight into an app */

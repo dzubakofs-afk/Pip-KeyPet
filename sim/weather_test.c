@@ -24,6 +24,13 @@ int main(void)
     weather_clock(10);
     weather_apply("{\"t\":\"weather\",\"temp\":265,\"hum\":80,\"code\":601,\"txt\":\"snow\",\"wind\":1,\"wdir\":0,\"loc\":\"Astana\",\"hi\":268,\"lo\":260}");
     if (weather_feel() != FEEL_FROST) { fprintf(stderr, "frost %d\n", weather_feel()); return 1; }
+    weather_clock(20);
+    if (!weather_apply("{\"t\":\"weather\",\"temp\":267,\"hum\":91,\"code\":804,\"txt\":\"\\u041e\\u0431\\u043b\\u0430\\u0447\\u043d\\u043e\",\"wind\":4.6,\"wdir\":20,\"loc\":\"\\u041c\\u043e\\u0441\\u043a\\u0432\\u0430, \\u0420\\u043e\\u0441\\u0441\\u0438\\u044f\",\"hi\":268,\"lo\":264}"))
+        return 1;
+    g = weather_get();
+    if (g->temp_c != -6 || strcmp(g->loc, "Москва, Россия") || strcmp(g->txt, "Облачно")) {
+        fprintf(stderr, "esc t=%d loc=%s txt=%s\n", g->temp_c, g->loc, g->txt); return 1;
+    }
     puts("weather_test ok");
     return 0;
 }

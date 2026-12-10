@@ -33,6 +33,7 @@
 #include "snake.h"
 #include "mine.h"
 #include "weather.h"
+#include "crash.h"
 
 static const char *TAG = "keypet";
 
@@ -127,6 +128,7 @@ void settings_save(void)
     nvs_set_i8(h, "privacy", (int8_t)phone_privacy());
     nvs_set_i8(h, "os", (int8_t)phone_os());
     nvs_set_u8(h, "chime", charge_enabled() ? 1 : 0);
+    nvs_set_i8(h, "menu", (int8_t)shell_menu_pick());
     nvs_set_i16(h, "snake", (int16_t)snake_best());
     nvs_set_i16(h, "mine", (int16_t)mine_best());
     {
@@ -162,9 +164,17 @@ static void settings_load(void)
             int16_t best = 0;
             weather_disk_t disk;
             size_t wn = sizeof disk;
+            esp_err_t er;
             if (nvs_get_u8(h, "chime", &chime) == ESP_OK) charge_load(chime);
-            if (nvs_get_i16(h, "snake", &best) == ESP_OK) snake_set_best(best);
-            if (nvs_get_i16(h, "mine", &best) == ESP_OK) mine_set_best(best);
+            {
+                int8_t menu = -1;
+                if (nvs_get_i8(h, "menu", &menu) == ESP_OK) shell_menu_load(menu);
+            }
+            er = nvs_get_i16(h, "snake", &best); /* a missing key is a new game, not a fault */
+            if (er == ESP_OK) snake_set_best(best);
+            best = 0;
+            er = nvs_get_i16(h, "mine", &best);
+            if (er == ESP_OK) mine_set_best(best);
             if (nvs_get_blob(h, "weather", &disk, &wn) == ESP_OK) weather_import(&disk, (int)wn);
         }
         if (nvs_get_blob(h, "profile", &profile, &n) != ESP_OK || n != sizeof profile) n = 0; /* a size of its own: the defaults stay */
@@ -461,7 +471,8 @@ static void sensors_task(void *arg)
                      have_a ? a[2] : 0, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
             ESP_LOGI(TAG, "face draw %.1f ms on two cores (bands %.1f / %.1f ms), battery %s %d mV%s%s", face_ms[0], face_ms[1], face_ms[2],
                      shell_battery_text(), bat.mv, bat.usb ? ", USB" : "", pip_eco_on() ? ", eco" : "");
-            ESP_LOGI(TAG, "screen %s: %d frames/s to the panel, render %.1f ms", shell_where(), frames_sent / 5, render_ms);
+            ESP_LOGI(TAG, "screen %s: %d frames/s to the panel, render %.1f ms, lvgl stack free %d", shell_where(), frames_sent / 5,
+                     render_ms, pip_lvgl_stack_free());
             frames_sent = 0;
             ESP_LOGI(TAG, "panel: TE wait %.1f ms (in parallel), stream %.0f rows/ms (%.1f MB/s)", te_wait_ms, stream_rows_per_ms, stream_mb_s);
             /* the averages above hide a single slow frame: the worst of the last 5 s, and what was on */
@@ -835,6 +846,7 @@ static void refr_cb(lv_event_t *e)
 
 void app_main(void)
 {
+    crash_boot();
     pm_start();
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
@@ -860,6 +872,7 @@ void app_main(void)
     os_load();
     settings_load();
     charge_on_save(settings_save);
+    shell_on_menu(settings_save);
     snake_on_best(kept_score);
     mine_on_best(kept_score);
     weather_on_save(settings_save);
@@ -876,7 +889,11 @@ void app_main(void)
     shell_button(PIP_BTN_PWR); /* into the menu */
 #endif
     ui_unlock();
-    xTaskCreatePinnedToCore(lvgl_task, "lvgl", 8192, NULL, 6, NULL, 0); /* core 0; the face worker has core 1 */
+    {
+        TaskHandle_t lvgl;
+        xTaskCreatePinnedToCore(lvgl_task, "lvgl", 10240, NULL, 6, &lvgl, 0); /* was 8192: opening a screen is a deep call */
+        pip_lvgl_task(lvgl);
+    }
 
     voice_init(AUDIO_RATE);
     xTaskCreate(sensors_task, "sensors", 4096, NULL, 5, NULL);

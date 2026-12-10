@@ -1,3 +1,4 @@
+/* One canvas, same reason as the snake: a label on every cell is a small internal-RAM allocation. */
 #include "mine.h"
 #include "theme.h"
 #include "voice.h"
@@ -5,39 +6,78 @@
 #include <stdio.h>
 
 #define CELL 34
-#define OX ((466 - MINE_N * CELL) / 2)
+#define GW (MINE_N * CELL)
+#define GH (MINE_N * CELL)
+#define OX ((466 - GW) / 2)
 #define OY 92
 static const uint32_t NUMC[9] = {0, 0x5AC8FA, 0x34C759, 0xFF9F0A, 0xFF453A, 0xBF5AF2, 0x64D2FF, 0xFFD60A, 0xFFFFFF};
+/* 3×5 glyphs, bits 2..0 left to right */
+static const uint8_t GLY[11][5] = {
+    {0},
+    {0x2, 0x6, 0x2, 0x2, 0x7},
+    {0x7, 0x1, 0x7, 0x4, 0x7},
+    {0x7, 0x1, 0x7, 0x1, 0x7},
+    {0x5, 0x5, 0x7, 0x1, 0x1},
+    {0x7, 0x4, 0x7, 0x1, 0x7},
+    {0x7, 0x4, 0x7, 0x5, 0x7},
+    {0x7, 0x1, 0x1, 0x1, 0x1},
+    {0x7, 0x5, 0x7, 0x5, 0x7},
+    {0x7, 0x5, 0x7, 0x1, 0x1}, /* 9 unused */
+    {0x5, 0x7, 0x7, 0x7, 0x5}, /* flag */
+};
 
 static struct {
-    lv_obj_t *cell[MINE_N * MINE_N], *info;
+    lv_obj_t *board, *info;
+    lv_draw_buf_t *buf;
     lv_timer_t *timer;
-    int seed, held; /* held: this press was a flag, so the click must not open it */
+    int seed, held, alive;
 } ui;
+
+static uint16_t rgb(uint32_t hex) { return lv_color_to_u16(lv_color_hex(hex)); }
+
+static void fill(int x0, int y0, int w, int h, uint16_t c)
+{
+    int x, y;
+    if (!ui.buf) return;
+    for (y = y0; y < y0 + h && y < GH; y++) {
+        uint16_t *row;
+        if (y < 0) continue;
+        row = (uint16_t *)(ui.buf->data + (uint32_t)y * ui.buf->header.stride);
+        for (x = x0; x < x0 + w && x < GW; x++)
+            if (x >= 0) row[x] = c;
+    }
+}
+
+static void glyph(int x0, int y0, int g, uint16_t c)
+{
+    int y, x;
+    const uint8_t *rows = GLY[g];
+    for (y = 0; y < 5; y++)
+        for (x = 0; x < 3; x++)
+            if (rows[y] & (4 >> x)) fill(x0 + x * 3, y0 + y * 3, 3, 3, c);
+}
 
 static void paint(void)
 {
     int x, y;
+    if (!ui.buf) return;
+    fill(0, 0, GW, GH, rgb(th->bg));
     for (y = 0; y < MINE_N; y++)
         for (x = 0; x < MINE_N; x++) {
-            lv_obj_t *c = ui.cell[y * MINE_N + x];
-            lv_obj_t *lab = lv_obj_get_child(c, 0);
             int show = mine_open(x, y) || mine_over();
             uint32_t bg = mine_open(x, y) ? th->bg : th->panel;
-            const char *t = "";
-            uint32_t ink = th->text;
-            if (mine_is_flag(x, y) && !mine_open(x, y)) t = "F", ink = 0xFFD60A;
-            else if (show && mine_is_bomb(x, y)) t = "*", ink = 0xFF453A, bg = 0xFF453A, ink = 0xFFFFFF;
-            else if (mine_open(x, y) && mine_number(x, y)) {
-                static char dig[MINE_N * MINE_N][2];
+            int ox = x * CELL + 2, oy = y * CELL + 2;
+            fill(ox, oy, CELL - 4, CELL - 4, rgb(bg));
+            if (mine_is_flag(x, y) && !mine_open(x, y)) glyph(ox + 8, oy + 6, 10, rgb(0xFFD60A));
+            else if (show && mine_is_bomb(x, y)) {
+                fill(ox, oy, CELL - 4, CELL - 4, rgb(0xFF453A));
+                glyph(ox + 8, oy + 6, 10, rgb(0xFFFFFF));
+            } else if (mine_open(x, y) && mine_number(x, y)) {
                 int n = mine_number(x, y);
-                dig[y * MINE_N + x][0] = (char)('0' + n), dig[y * MINE_N + x][1] = 0;
-                t = dig[y * MINE_N + x], ink = NUMC[n];
+                glyph(ox + 8, oy + 6, n, rgb(NUMC[n]));
             }
-            lv_obj_set_style_bg_color(c, lv_color_hex(bg), 0);
-            lv_label_set_text(lab, t);
-            lv_obj_set_style_text_color(lab, lv_color_hex(ink), 0);
         }
+    lv_obj_invalidate(ui.board);
 }
 
 static void status(void)
@@ -53,8 +93,20 @@ static void status(void)
 static void tick(lv_timer_t *t)
 {
     (void)t;
+    if (!ui.alive) return;
     mine_tick();
     status();
+}
+
+static int cell_of(lv_event_t *e, int *x, int *y)
+{
+    lv_point_t p;
+    lv_area_t a;
+    lv_indev_get_point(lv_indev_active(), &p);
+    lv_obj_get_coords(lv_event_get_target(e), &a);
+    *x = (p.x - a.x1) / CELL;
+    *y = (p.y - a.y1) / CELL;
+    return *x >= 0 && *y >= 0 && *x < MINE_N && *y < MINE_N;
 }
 
 static void reveal(int x, int y)
@@ -69,16 +121,16 @@ static void reveal(int x, int y)
 
 static void click(lv_event_t *e)
 {
-    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    int x, y;
     if (ui.held) { ui.held = 0; return; }
-    reveal(i % MINE_N, i / MINE_N);
+    if (cell_of(e, &x, &y)) reveal(x, y);
 }
 
 static void hold(lv_event_t *e)
 {
-    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    int x, y;
     ui.held = 1;
-    if (mine_flag(i % MINE_N, i / MINE_N) >= 0) voice_say(VOICE_TICK), paint(), status();
+    if (cell_of(e, &x, &y) && mine_flag(x, y) >= 0) voice_say(VOICE_TICK), paint(), status();
 }
 
 static void again(lv_event_t *e)
@@ -88,31 +140,40 @@ static void again(lv_event_t *e)
     paint(), status();
 }
 
+static void dropped(lv_event_t *e)
+{
+    (void)e;
+    if (ui.buf) lv_draw_buf_destroy(ui.buf);
+    ui.buf = NULL, ui.board = NULL;
+}
+
 void mine_open_app(lv_obj_t *scr)
 {
-    int i;
+    if (!scr) return;
+    ui.alive = 0;
     th_header(scr, "сапёр", 28);
     ui.info = th_text_at(scr, th->small, th->text, "", -1, 56);
-    for (i = 0; i < MINE_N * MINE_N; i++) {
-        lv_obj_t *c = ui.cell[i] = lv_obj_create(scr);
-        lv_obj_t *lab;
-        lv_obj_remove_style_all(c);
-        lv_obj_set_size(c, CELL - 4, CELL - 4);
-        lv_obj_set_pos(c, OX + (i % MINE_N) * CELL, OY + (i / MINE_N) * CELL);
-        lv_obj_set_style_radius(c, 6, 0);
-        lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
-        lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
-        lab = lv_label_create(c);
-        lv_obj_set_style_text_font(lab, th->body, 0);
-        lv_obj_center(lab);
-        lv_obj_add_event_cb(c, click, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)i);
-        lv_obj_add_event_cb(c, hold, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)i);
+    ui.buf = lv_draw_buf_create(GW, GH, LV_COLOR_FORMAT_RGB565, 0);
+    ui.board = ui.buf ? lv_canvas_create(scr) : NULL;
+    if (ui.board) {
+        lv_canvas_set_draw_buf(ui.board, ui.buf);
+        lv_obj_set_pos(ui.board, OX, OY);
+        lv_obj_add_flag(ui.board, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(ui.board, click, LV_EVENT_SHORT_CLICKED, NULL);
+        lv_obj_add_event_cb(ui.board, hold, LV_EVENT_LONG_PRESSED, NULL);
+        lv_obj_add_event_cb(ui.board, dropped, LV_EVENT_DELETE, NULL);
     }
     th_button_at(scr, 143, 376, 180, "заново", true, again);
     ui.seed = 1;
     mine_reset(1);
     paint(), status();
+    ui.alive = 1;
     ui.timer = lv_timer_create(tick, 1000, NULL);
 }
 
-void mine_close_app(void) { lv_timer_delete(ui.timer); }
+void mine_close_app(void)
+{
+    ui.alive = 0;
+    if (ui.timer) lv_timer_delete(ui.timer);
+    ui.timer = NULL;
+}
