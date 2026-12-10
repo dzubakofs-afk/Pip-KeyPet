@@ -1465,7 +1465,9 @@ static lv_obj_t *menu_row;
 static const char *menu_word(int pick)
 {
     static const char *const w[] = {"соты", "карусель", "список", "кольцо по краю"};
-    return pick < 0 || pick > MENU_RING ? "как в оформлении" : w[pick];
+    if (pick < 0 || pick > MENU_RING) pick = th->menu;
+    if (pick < 0 || pick > MENU_RING) pick = MENU_LIST;
+    return w[pick];
 }
 
 static void menu_paint(void)
@@ -1480,7 +1482,8 @@ static void menu_cycle(lv_event_t *e)
 {
     int p = shell_menu_pick();
     (void)e;
-    shell_choose_menu(p >= MENU_RING ? -1 : p + 1); /* rebuilds the menu now and writes NVS */
+    if (p < 0) p = th->menu;
+    shell_choose_menu((p + 1) % (MENU_RING + 1)); /* соты, карусель, список, кольцо */
     menu_paint();
 }
 

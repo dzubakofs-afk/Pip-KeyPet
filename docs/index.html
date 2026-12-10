@@ -203,7 +203,6 @@ details p{margin:8px 0 0}
             <select id="theme"><option value="1">Приборка — строгое, с оранжевым</option><option value="3">Диагностика — ретро-терминал</option></select></div>
           <div><label for="menu">Как листается меню</label>
             <select id="menu">
-              <option value="-1">Как в оформлении</option>
               <option value="0">Соты</option>
               <option value="1">Карусель</option>
               <option value="2">Список</option>
@@ -495,7 +494,7 @@ function fill() {
   if ($('crash')) $('crash').textContent = cfg.crash || '—';
   $('chime').checked = cfg.chime !== 0;
   $('theme').value = cfg.theme; $('privacy').value = cfg.privacy;
-  if ($('menu')) $('menu').value = cfg.menu === undefined ? '-1' : String(cfg.menu);
+  if ($('menu')) $('menu').value = (cfg.menu === undefined || cfg.menu < 0) ? '2' : String(cfg.menu);
   $('os').value = cfg.os === 1 ? '1' : '0';
   for (const [f] of FEATS) $('f' + f).checked = !!cfg.feat[f];
   $('ver').textContent = cfg.ver || '—';

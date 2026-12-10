@@ -687,7 +687,7 @@ static void command(char *line)
     else if (!strcmp(c, "os") && n > 1) /* 0 / iphone, or 1 / android. The link drops so the peer pairs again on the new map */
         phone_set_os(!strcmp(arg[1], "android") || (strcmp(arg[1], "iphone") && a1 == 1.0f) ? PHONE_OS_ANDROID : PHONE_OS_IPHONE), settings_save();
     else if (!strcmp(c, "theme") && n > 1) shell_set_theme((int)a1);                   /* kept by main.c theme_keep */
-    else if (!strcmp(c, "menu") && n > 1) shell_choose_menu((int)a1);                  /* -1 follows the theme; 3 is the edge ring */
+    else if (!strcmp(c, "menu") && n > 1) shell_choose_menu((int)a1);                  /* 0 соты, 1 карусель, 2 список, 3 кольцо; -1 becomes the theme's menu */
     else if (!strcmp(c, "demo")) {
         demo_s = (int)a1, demo_n = 0, demo_k = 0, demo_next = 0;
         for (int i = 2; i < n && demo_n < PIP_MOOD_COUNT; i++) demo_list[demo_n++] = atoi(arg[i]);
