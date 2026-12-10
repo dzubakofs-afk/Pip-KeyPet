@@ -211,6 +211,34 @@ static float glyph(int icon, float x, float y)
     return 1e9f;
 }
 
+static uint16_t rgb565s(int r, int g, int b)
+{
+    uint16_t c = (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+    return (uint16_t)((c << 8) | (c >> 8));
+}
+
+void doodle_icon_565(int icon, uint32_t color, int shade, uint16_t *px, int stride, int side)
+{
+    int cr, cg, cb, x, y;
+    float rad, k;
+    if (shade < 0) shade = 0;
+    if (shade > 256) shade = 256;
+    cr = ((color >> 16) & 255) * shade / 256;
+    cg = ((color >> 8) & 255) * shade / 256;
+    cb = (color & 255) * shade / 256;
+    rad = side * 0.5f - 1.0f;
+    k = 100.0f / (2 * rad * 0.78f);
+    for (y = 0; y < side; y++) {
+        float dy = y + 0.5f - side * 0.5f;
+        for (x = 0; x < side; x++) {
+            float dx = x + 0.5f - side * 0.5f;
+            uint16_t c = 0;
+            if (hypotf(dx, dy) <= rad) c = glyph(icon, dx * k, dy * k) < 0 ? rgb565s(255, 255, 255) : rgb565s(cr, cg, cb);
+            px[y * stride + x] = c;
+        }
+    }
+}
+
 void doodle_icon_mask(int icon, uint8_t *a8, int stride, int size)
 {
     float k = 100.0f / size;

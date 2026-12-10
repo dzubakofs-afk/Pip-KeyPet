@@ -9,6 +9,7 @@ void hud_sync(int mood, float food);
 #include "doodle.h"
 #include "pet.h"
 #include "voice.h"
+#include "weather.h"
 #include <math.h>
 #include <string.h>
 
@@ -98,8 +99,7 @@ static const mood_def_t moods[PIP_MOOD_COUNT] = {
                          .look_rate = .4f, .look_amp = .4f, .slow = .6f},
     [PIP_LONELY]      = {"lonely", S(.w = 100, .h = 112, .roll = -.08f, .lid = .18f, .tilt = -.25f, .pw = .46f, .ph = .5f), .gx = -.6f, .gy = .5f, .tint = 0xD4DCE8,
                          .look_rate = .4f, .slow = .5f},
-    [PIP_GLOOMY]      = {"gloomy", S(.w = 118, .h = 104, .lid = .5f, .tilt = .02f, .pw = .36f, .ph = .38f), .gy = .45f, .tint = 0x9EA3AA, .look_rate = .3f, .slow = .5f,
-                         .fx = FX_RAIN},
+    [PIP_GLOOMY]      = {"gloomy", S(.w = 118, .h = 104, .lid = .5f, .tilt = .02f, .pw = .36f, .ph = .38f), .gy = .45f, .tint = 0x9EA3AA, .look_rate = .3f, .slow = .5f},
     [PIP_DULL]        = {"dull", S(.w = 122, .h = 126, .lid = .35f, .pw = .3f, .ph = .32f), .head_roll = .15f, .lid_asym = .1f, .cross = .7f, .look_rate = .3f,
                          .slow = .6f, .blink = .5f},
     [PIP_SHY]         = {"shy", S(.w = 112, .h = 124, .roll = -.06f, .lid = .12f, .tilt = -.15f, .smile = .15f, .pw = .44f, .ph = .46f), .gx = -.7f, .gy = .55f,
@@ -514,6 +514,8 @@ static void effects(int fx, float dt)
 {
     if (fx != s.fx_shown) {
         lv_obj_set_flag(s.rain_cloud, LV_OBJ_FLAG_HIDDEN, fx != FX_RAIN);
+        if (fx != FX_RAIN)
+            for (int i = 0; i < N_DROPS; i++) drops[i].life = 0, lv_obj_add_flag(drops[i].o, LV_OBJ_FLAG_HIDDEN);
         s.fx_shown = fx, s.spawn_t = 0;
     }
     s.spawn_t -= dt;
@@ -536,7 +538,7 @@ static void effects(int fx, float dt)
     }
     animate(swear, N_SWEAR, dt);
     animate(drops, N_DROPS, dt);
-    lv_obj_set_pos(s.rain_cloud, SCR / 2 - 85 + (int32_t)(sinf(s.t * 0.7f) * 10), 26); /* the cloud drifts a little */
+    if (fx == FX_RAIN) lv_obj_set_pos(s.rain_cloud, SCR / 2 - 85 + (int32_t)(sinf(s.t * 0.7f) * 10), 26);
 }
 
 static void step(float dt, const mood_def_t *m, bool dizzy)
@@ -769,8 +771,13 @@ static void update(float dt)
                                                  (uint8_t)(fminf(fmaxf(s.tint[1].x, 0), 1) * 255),
                                                  (uint8_t)(fminf(fmaxf(s.tint[2].x, 0), 1) * 255)));
     s.face.blush = fmaxf(s.blush.x, 0);
-    /* the screen is dark: no rain, no bobbing "?" - they would keep LVGL drawing for nobody */
-    effects(s.dark ? FX_NONE : m->fx, dt);
+    /* the screen is dark: no rain, no bobbing "?" - they would keep LVGL drawing for nobody.
+       Gloomy eyes stay; the rain cloud is only real rain (2xx/3xx/5xx), never snow or a stale report. */
+    {
+        int fx = m->fx == FX_RAIN ? FX_NONE : m->fx;
+        if (!s.dark && fx != FX_SWEAR && weather_is_rain()) fx = FX_RAIN;
+        effects(s.dark ? FX_NONE : fx, dt);
+    }
     const char *text = s.dark ? NULL : m->text;
 
     /* text above the eyes: swearing shakes, a question mark bobs */

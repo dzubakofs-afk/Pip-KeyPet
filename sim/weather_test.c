@@ -31,6 +31,20 @@ int main(void)
     if (g->temp_c != -6 || strcmp(g->loc, "Москва, Россия") || strcmp(g->txt, "Облачно")) {
         fprintf(stderr, "esc t=%d loc=%s txt=%s\n", g->temp_c, g->loc, g->txt); return 1;
     }
+    if (weather_is_rain()) { fprintf(stderr, "cloud is not rain\n"); return 1; }
+    weather_clock(200000);
+    weather_apply("{\"t\":\"weather\",\"temp\":290,\"hum\":80,\"code\":500,\"txt\":\"rain\",\"wind\":1,\"wdir\":0,\"loc\":\"A\",\"hi\":291,\"lo\":288}");
+    if (!weather_is_rain()) { fprintf(stderr, "500\n"); return 1; }
+    weather_apply("{\"t\":\"weather\",\"temp\":290,\"hum\":80,\"code\":301,\"txt\":\"drizzle\",\"wind\":1,\"wdir\":0,\"loc\":\"A\",\"hi\":291,\"lo\":288}");
+    if (!weather_is_rain()) { fprintf(stderr, "301\n"); return 1; }
+    weather_apply("{\"t\":\"weather\",\"temp\":290,\"hum\":80,\"code\":211,\"txt\":\"thunder\",\"wind\":1,\"wdir\":0,\"loc\":\"A\",\"hi\":291,\"lo\":288}");
+    if (!weather_is_rain()) { fprintf(stderr, "211\n"); return 1; }
+    weather_apply("{\"t\":\"weather\",\"temp\":265,\"hum\":80,\"code\":601,\"txt\":\"rain\",\"wind\":1,\"wdir\":0,\"loc\":\"A\",\"hi\":268,\"lo\":260}");
+    if (weather_is_rain()) { fprintf(stderr, "snow blocked\n"); return 1; }
+    weather_apply("{\"t\":\"weather\",\"temp\":270,\"hum\":80,\"code\":0,\"txt\":\"морось\",\"wind\":1,\"wdir\":0,\"loc\":\"A\",\"hi\":271,\"lo\":268}");
+    if (!weather_is_rain()) { fprintf(stderr, "text\n"); return 1; }
+    weather_clock(200000 + 4 * 3600);
+    if (weather_is_rain()) { fprintf(stderr, "stale rain\n"); return 1; }
     puts("weather_test ok");
     return 0;
 }

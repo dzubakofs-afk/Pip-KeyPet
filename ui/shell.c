@@ -62,10 +62,11 @@ static void icons_build(void) /* the honeycomb's and carousel's sprites: SDF art
 {
     if (!icons_stale) return;
     icons_stale = false;
-    int style = th->icons == ICONS_GLASS ? ICON_STYLE_GLASS : th->icons == ICONS_BLOCKS ? ICON_STYLE_BLOCKS : ICON_STYLE_OUTLINE;
     for (int i = 0; i < app_count; i++) {
-        uint32_t disc = style == ICON_STYLE_GLASS ? apps[i].color : th->panel;
-        doodle_icon(apps[i].icon, style, disc, th->text, th->faint, (uint32_t *)sh.sprites[apps[i].icon]->data, ICON, ICON);
+        lv_draw_buf_t *b = sh.sprites[apps[i].icon];
+        uint32_t col = apps[i].color ? apps[i].color : th->accent;
+        if (!b) continue;
+        doodle_icon_565(apps[i].icon, col, 256, (uint16_t *)b->data, (int)(b->header.stride / 2), ICON);
         lv_obj_invalidate(sh.icons[i]);
     }
 }
@@ -158,7 +159,6 @@ static void car_layout(void)
         /* icons ride a gentle arc: the middle one high and big, the neighbours lower and smaller */
         lv_obj_set_pos(img, (int32_t)(SCR / 2 + d * CAR_SPACING - ICON / 2), (int32_t)(CAR_Y + d * d * 26 - ICON / 2));
         lv_image_set_scale(img, (uint32_t)(256 * (1 - fminf(ad, 2) * 0.32f)));
-        lv_obj_set_style_opa(img, (lv_opa_t)(255 * (1 - fminf(ad, 1.5f) * 0.45f)), 0);
     }
     lv_label_set_text(sh.name, th_label(apps[car_middle()].name));
     lv_obj_set_style_opa(sh.name, (lv_opa_t)(255 * fmaxf(0, 1 - 2.5f * fabsf(sh.pos - roundf(sh.pos)))), 0);
@@ -197,7 +197,11 @@ static void car_input(lv_event_code_t code, lv_point_t p)
         lv_anim_delete(&sh, snap_exec);
         sh.drag_from = sh.pos;
     } else if (code == LV_EVENT_PRESSING) {
-        if (abs(dx) > abs(dy)) { sh.pos = sh.drag_from - dx / CAR_SPACING; car_layout(); }
+        if (abs(dx) > abs(dy)) {
+            static uint32_t drew;
+            sh.pos = sh.drag_from - dx / CAR_SPACING;
+            if (lv_tick_elaps(drew) >= 33) { drew = lv_tick_get(); car_layout(); } /* ~30 fps, same as the ring */
+        }
     } else if (code == LV_EVENT_RELEASED) {
         uint32_t ms = lv_tick_elaps(sh.press_tick);
         if (dy > 70 && abs(dx) < dy) { snap_to(roundf(sh.drag_from)); shell_home(); return; } /* swipe down: back to Pip */
@@ -478,14 +482,13 @@ static void list_input(lv_event_code_t code, lv_point_t p)
 /* ---------- the menu screen ---------- */
 
 #define RING_R 176
-#define RING_SM 72
-#define RING_LG 112
+#define RING_SM 56
+#define RING_LG 80
 #define RING_TAB 256
 static int16_t ring_sin[RING_TAB], ring_cos[RING_TAB];
 static int ring_trig_ok, ring_icons_dirty = 1, ring_focus_drawn = -2;
 static uint32_t ring_drew;
-static lv_draw_buf_t *ring_sm[24], *ring_lg_buf[24], *ring_bg;
-static lv_obj_t *ring_bg_img, *ring_glow;
+static lv_draw_buf_t *ring_dim[24], *ring_near[24], *ring_hot[24];
 
 static const char *app_hint(const char *id)
 {
@@ -519,54 +522,24 @@ static int ring_slot(int i, float pos, int n)
     return k;
 }
 
-static void ring_disc(lv_draw_buf_t *b, int icon, uint32_t color, int side)
+static void ring_fill(lv_draw_buf_t *b, int icon, uint32_t color, int shade, int side)
 {
-    doodle_icon(icon, ICON_STYLE_GLASS, color, 0xFFFFFF, color, (uint32_t *)b->data, side, side);
-}
-
-static void ring_gradient(lv_draw_buf_t *b)
-{
-    int y, x, stride = b->header.stride;
-    for (y = 0; y < SCR; y++) {
-        uint16_t *row = (uint16_t *)(b->data + (uint32_t)y * stride);
-        int dy = y - SCR / 2;
-        for (x = 0; x < SCR; x++) {
-            int dx = x - SCR / 2, d2 = dx * dx + dy * dy, r2 = (SCR / 2) * (SCR / 2);
-            int lift = d2 >= r2 ? 0 : (r2 - d2) * 28 / r2; /* 0 at the rim, a faint lift in the middle */
-            row[x] = lv_color_to_u16(lv_color_hex((lift << 16) | (lift << 8) | lift));
-        }
-    }
+    if (b) doodle_icon_565(icon, color, shade, (uint16_t *)b->data, (int)(b->header.stride / 2), side);
 }
 
 static void ring_prepare(void)
 {
     int i;
     ring_trig_init();
-    if (!ring_bg) {
-        ring_bg = lv_draw_buf_create(SCR, SCR, LV_COLOR_FORMAT_RGB565, 0);
-        if (ring_bg) ring_gradient(ring_bg);
-        ring_bg_img = lv_image_create(sh.menu_scr);
-        lv_image_set_src(ring_bg_img, ring_bg);
-        lv_obj_remove_flag(ring_bg_img, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_flag(ring_bg_img, LV_OBJ_FLAG_HIDDEN);
-    }
-    if (!ring_glow) {
-        ring_glow = lv_obj_create(sh.menu_scr);
-        lv_obj_remove_style_all(ring_glow);
-        lv_obj_set_size(ring_glow, 148, 148);
-        lv_obj_set_style_radius(ring_glow, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_opa(ring_glow, LV_OPA_50, 0);
-        lv_obj_set_style_border_width(ring_glow, 3, 0);
-        lv_obj_remove_flag(ring_glow, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_flag(ring_glow, LV_OBJ_FLAG_HIDDEN);
-    }
     for (i = 0; i < app_count; i++) {
         uint32_t col = apps[i].color ? apps[i].color : th->accent;
-        if (ring_sm[i] && ring_lg_buf[i] && !ring_icons_dirty) continue;
-        if (!ring_sm[i]) ring_sm[i] = lv_draw_buf_create(RING_SM, RING_SM, LV_COLOR_FORMAT_ARGB8888, 0);
-        if (!ring_lg_buf[i]) ring_lg_buf[i] = lv_draw_buf_create(RING_LG, RING_LG, LV_COLOR_FORMAT_ARGB8888, 0);
-        if (ring_sm[i]) ring_disc(ring_sm[i], apps[i].icon, col, RING_SM);
-        if (ring_lg_buf[i]) ring_disc(ring_lg_buf[i], apps[i].icon, col, RING_LG);
+        if (ring_dim[i] && ring_near[i] && ring_hot[i] && !ring_icons_dirty) continue;
+        if (!ring_dim[i]) ring_dim[i] = lv_draw_buf_create(RING_SM, RING_SM, LV_COLOR_FORMAT_RGB565_SWAPPED, 0);
+        if (!ring_near[i]) ring_near[i] = lv_draw_buf_create(RING_SM, RING_SM, LV_COLOR_FORMAT_RGB565_SWAPPED, 0);
+        if (!ring_hot[i]) ring_hot[i] = lv_draw_buf_create(RING_LG, RING_LG, LV_COLOR_FORMAT_RGB565_SWAPPED, 0);
+        ring_fill(ring_dim[i], apps[i].icon, col, 96, RING_SM);
+        ring_fill(ring_near[i], apps[i].icon, col, 176, RING_SM);
+        ring_fill(ring_hot[i], apps[i].icon, col, 256, RING_LG);
     }
     ring_icons_dirty = 0;
 }
@@ -576,26 +549,18 @@ static void ring_bind(bool on)
     int i;
     if (!sh.icons[0]) return;
     if (on) ring_prepare();
-    if (ring_bg_img) lv_obj_set_flag(ring_bg_img, LV_OBJ_FLAG_HIDDEN, !on);
-    if (ring_glow) lv_obj_set_flag(ring_glow, LV_OBJ_FLAG_HIDDEN, !on);
-    if (on && ring_bg_img && ring_glow) {
-        lv_obj_move_background(ring_glow);
-        lv_obj_move_background(ring_bg_img);
-    }
     for (i = 0; i < app_count; i++) {
         lv_obj_t *img = sh.icons[i];
-        if (on && ring_sm[i]) {
-            lv_image_set_src(img, ring_sm[i]);
+        lv_image_set_scale(img, 256);
+        lv_obj_set_style_opa(img, LV_OPA_COVER, 0); /* opaque: the panel copies RGB565, it does not blend */
+        if (on && ring_dim[i]) {
+            lv_image_set_src(img, ring_dim[i]);
             lv_obj_set_size(img, RING_SM, RING_SM);
-            lv_image_set_scale(img, 256);
             lv_image_set_pivot(img, RING_SM / 2, RING_SM / 2);
-            lv_obj_set_style_opa(img, 110, 0);
         } else {
             lv_image_set_src(img, sh.sprites[apps[i].icon]);
-            lv_image_set_scale(img, 256);
             lv_obj_set_size(img, ICON, ICON);
             lv_image_set_pivot(img, ICON / 2, ICON / 2);
-            lv_obj_set_style_opa(img, LV_OPA_COVER, 0);
         }
     }
     ring_focus_drawn = -2;
@@ -610,11 +575,10 @@ static void ring_style_focus(int n, int focus)
         if (dist > n / 2) dist = n - dist;
         lv_obj_t *img = sh.icons[i];
         int near = dist == 1, hot = i == focus;
-        lv_image_set_src(img, hot && ring_lg_buf[i] ? ring_lg_buf[i] : ring_sm[i]);
+        lv_draw_buf_t *src = hot ? ring_hot[i] : near ? ring_near[i] : ring_dim[i];
+        if (src) lv_image_set_src(img, src);
         lv_obj_set_size(img, hot ? RING_LG : RING_SM, hot ? RING_LG : RING_SM);
         lv_image_set_pivot(img, (hot ? RING_LG : RING_SM) / 2, (hot ? RING_LG : RING_SM) / 2);
-        lv_image_set_scale(img, 256); /* 1:1 with the pre-drawn bitmap: no transform while it moves */
-        lv_obj_set_style_opa(img, hot ? LV_OPA_COVER : near ? 200 : 120, 0);
     }
     lv_label_set_text(sh.name, th_label(apps[focus].name));
     lv_obj_set_style_text_color(sh.name, lv_color_hex(th->text), 0);
@@ -622,11 +586,6 @@ static void ring_style_focus(int n, int focus)
         lv_label_set_text(sh.hint, th_label(app_hint(apps[focus].id)));
         lv_obj_set_style_text_color(sh.hint, lv_color_hex(th->dim), 0);
         lv_obj_remove_flag(sh.hint, LV_OBJ_FLAG_HIDDEN);
-    }
-    if (ring_glow) {
-        lv_obj_set_style_bg_color(ring_glow, lv_color_hex(apps[focus].color ? apps[focus].color : th->accent), 0);
-        lv_obj_set_style_border_color(ring_glow, lv_color_hex(apps[focus].color ? apps[focus].color : th->accent), 0);
-        lv_obj_set_style_border_opa(ring_glow, LV_OPA_80, 0);
     }
     ring_focus_drawn = focus;
 }
@@ -647,12 +606,6 @@ static void ring_layout(void)
         if (lv_obj_has_flag(img, LV_OBJ_FLAG_HIDDEN)) lv_obj_remove_flag(img, LV_OBJ_FLAG_HIDDEN);
         if (lv_obj_get_x(img) != px || lv_obj_get_y(img) != py) lv_obj_set_pos(img, px, py);
     }
-    if (ring_glow && n > 0) {
-        int k = ring_slot(focus, sh.pos, n);
-        int x = (ring_sin[k] * (RING_R - 30)) >> 10, y = -((ring_cos[k] * (RING_R - 30)) >> 10);
-        int px = SCR / 2 + x - 74, py = SCR / 2 + y - 74;
-        if (lv_obj_get_x(ring_glow) != px || lv_obj_get_y(ring_glow) != py) lv_obj_set_pos(ring_glow, px, py);
-    }
 }
 
 static void ring_input(lv_event_code_t code, lv_point_t p)
@@ -665,7 +618,7 @@ static void ring_input(lv_event_code_t code, lv_point_t p)
         if (d > 3.1416f) d -= 6.2832f;
         if (d < -3.1416f) d += 6.2832f;
         sh.pos -= d / (6.28318530718f / (sh.n > 0 ? sh.n : 1));
-        if (lv_tick_elaps(ring_drew) < 16) return; /* the panel is 60 Hz; extra layouts only queue a full redraw */
+        if (lv_tick_elaps(ring_drew) < 33) return; /* ~30 fps: the QSPI panel cannot usefully take more */
         ring_drew = lv_tick_get();
         ring_layout();
     } else if (code == LV_EVENT_RELEASED) {
@@ -1025,7 +978,7 @@ void shell_create(void)
     sh.menu_scr = lv_obj_create(NULL);
     lv_obj_remove_flag(sh.menu_scr, LV_OBJ_FLAG_SCROLLABLE);
     for (int i = 0; i < ICON_COUNT; i++) {
-        sh.sprites[i] = lv_draw_buf_create(ICON, ICON, LV_COLOR_FORMAT_ARGB8888, 0);
+        sh.sprites[i] = lv_draw_buf_create(ICON, ICON, LV_COLOR_FORMAT_RGB565_SWAPPED, 0);
         LV_ASSERT_MALLOC(sh.sprites[i]);
     }
     /* honeycomb: the first app in the middle, the rest spiralling out ring by ring */

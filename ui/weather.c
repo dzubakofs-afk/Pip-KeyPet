@@ -36,6 +36,27 @@ static int kind_of(int code)
 
 int weather_kind(void) { return w.has ? kind_of(w.code) : WX_NONE; }
 
+static int says_rain(const char *t)
+{
+    static const char *const w[] = {"rain", "Rain", "drizzle", "Drizzle", "thunder", "Thunder", "shower", "Shower",
+                                     "дожд", "Дожд", "морось", "Морось", "ливень", "Ливень", "гроза", "Гроза"};
+    unsigned i;
+    if (!t || !t[0]) return 0;
+    for (i = 0; i < sizeof w / sizeof w[0]; i++)
+        if (strstr(t, w[i])) return 1;
+    return 0;
+}
+
+bool weather_is_rain(void)
+{
+    int k;
+    if (!w.has || weather_stale()) return false;
+    k = kind_of(w.code);
+    if (k == WX_SNOW) return false; /* 6xx: snow, not rain streaks */
+    if (k == WX_STORM || k == WX_DRIZZLE || k == WX_RAIN) return true; /* 2xx, 3xx, 5xx */
+    return says_rain(w.txt);
+}
+
 int weather_feel(void)
 {
     int k;
