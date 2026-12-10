@@ -244,13 +244,14 @@ int main(int argc, char **argv)
     const char *out = NULL, *wav = NULL;
     char *events = NULL;
     float secs = 4;
-    int fps = 30;
+    int fps = 30, menu_boot = -2; /* --menu N is what NVS restores before the menu is built */
     for (int i = 1; i + 1 < argc; i += 2) {
         if (!strcmp(argv[i], "--out")) out = argv[i + 1];
         else if (!strcmp(argv[i], "--secs")) secs = atof(argv[i + 1]);
         else if (!strcmp(argv[i], "--fps")) fps = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--events")) events = argv[i + 1];
         else if (!strcmp(argv[i], "--wav")) wav = argv[i + 1];
+        else if (!strcmp(argv[i], "--menu")) menu_boot = atoi(argv[i + 1]);
         else { fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
     }
     if (argc == 2 && !strcmp(argv[1], "--list")) { /* every mood, and fail if one has no table entry */
@@ -274,6 +275,7 @@ int main(int argc, char **argv)
     lv_indev_t *indev = lv_indev_create();
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev, read_cb);
+    if (menu_boot != -2) shell_menu_load(menu_boot); /* a reboot that kept the NVS key */
     shell_create();
     fake_phone_init();
     shell_battery(82, false); /* a pretend battery */
@@ -336,9 +338,9 @@ int main(int argc, char **argv)
            in.fun, in.love, in.walk, in.day_mood);
     pet_why_t why;
     int base = pet_mood_why(pip_pet(), 0, &why);
-    printf("status: mood=%s reaction=%s steps=%d face_down=%d asleep=%d auto=%d screen=%s theme=%d phone=%s shots=%d base=%s why=%d.%d display=%d eco=%d mic=%d %s wx=%d feel=%d stale=%d\n",
+    printf("status: mood=%s reaction=%s steps=%d face_down=%d asleep=%d auto=%d screen=%s theme=%d menu=%d phone=%s shots=%d base=%s why=%d.%d display=%d eco=%d mic=%d %s wx=%d feel=%d stale=%d\n",
            in.mood, in.reaction, in.steps, in.face_down, in.asleep, in.auto_mood, shell_where(), theme_index(),
-           *fake_phone_last() ? fake_phone_last() : "-", fake_phone_shots(), pip_mood_name(base), why.kind, why.which, pip_display_on(), pip_eco_on(), pip_mic_wanted(),
+           shell_menu_style(), *fake_phone_last() ? fake_phone_last() : "-", fake_phone_shots(), pip_mood_name(base), why.kind, why.which, pip_display_on(), pip_eco_on(), pip_mic_wanted(),
            fake_host_report(), weather_kind(), weather_feel(), weather_stale());
     return pclose(ff) ? 1 : 0;
 }

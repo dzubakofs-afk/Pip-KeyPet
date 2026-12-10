@@ -284,7 +284,17 @@ ok &= check("fake weather: rain", st.get("feel") == "2", st)
 _, st = run("0.2:w9", 1.2)
 ok &= check("fake weather: older than 3 h is stale and has no feel", st.get("stale") == "1" and st.get("feel") == "0", st)
 _, st = run("0.2:Y3 0.5:P", 1.4, "ring")
-ok &= check("edge ring opens as the menu", st.get("screen") == "menu", st)
+ok &= check("edge ring opens as the menu", st.get("screen") == "menu" and st.get("menu") == "3", st)
+taps = " ".join(f"{0.9 + i * 0.4:.2f}:d233,322 {1.05 + i * 0.4:.2f}:u" for i in range(4))
+_, st = run("0.3:ostyle " + taps, 2.8, "style-row")
+ok &= check("Стиль: four taps on the menu row reach the ring", st.get("screen") == "style" and st.get("menu") == "3", st)
+_, st = run("0.3:ostyle " + taps + " 2.55:B", 3.1, "style-back")
+ok &= check("leaving Стиль shows the ring", st.get("screen") == "menu" and st.get("menu") == "3", st)
+boot = os.path.join(tmp, "menu-boot.png")
+bout = subprocess.run([sim, "--out", boot, "--secs", "1.3", "--menu", "3", "--events", "0.3:P"],
+                      check=True, capture_output=True, text=True).stdout
+bst = dict(re.findall(r"(\w+)=(\S*)", bout.splitlines()[-1]))
+ok &= check("reboot keeps the ring (NVS menu=3)", bst.get("screen") == "menu" and bst.get("menu") == "3", bst)
 def wav_peak(events):
     import wave, array
     wp = os.path.join(tmp, "plug.wav")

@@ -1431,6 +1431,7 @@ static bool style_button(int id)
     return true;
 }
 
+static void menu_row_add(lv_obj_t *scr, int y);
 static void style_open_term(lv_obj_t *scr)
 {
     th_header(scr, "пип-01 // стиль", 40);
@@ -1453,9 +1454,41 @@ static void style_open_term(lv_obj_t *scr)
         st.swatch[k * 3 + 2] = (th_cell_t){397, (int16_t)(y + 11), 9, 22, themes[i].accent};
     }
     th_cells(scr, st.swatch, st.n * 3);
+    menu_row_add(scr, 268);
     th_text_at(scr, th->tiny, th->mute, "лицо пипа не меняется", -1, 331);
     th_footer(scr, TH_UP " применить   " TH_DOWN " назад", 371);
     style_show();
+}
+
+static lv_obj_t *menu_row;
+
+static const char *menu_word(int pick)
+{
+    static const char *const w[] = {"соты", "карусель", "список", "кольцо по краю"};
+    return pick < 0 || pick > MENU_RING ? "как в оформлении" : w[pick];
+}
+
+static void menu_paint(void)
+{
+    char b[64];
+    if (!menu_row) return;
+    snprintf(b, sizeof b, "меню: %s", menu_word(shell_menu_pick()));
+    lv_label_set_text(menu_row, th_label(b));
+}
+
+static void menu_cycle(lv_event_t *e)
+{
+    int p = shell_menu_pick();
+    (void)e;
+    shell_choose_menu(p >= MENU_RING ? -1 : p + 1); /* rebuilds the menu now and writes NVS */
+    menu_paint();
+}
+
+static void menu_row_add(lv_obj_t *scr, int y)
+{
+    lv_obj_t *b = th_button_at(scr, 70, y, 326, "меню", false, menu_cycle);
+    menu_row = lv_obj_get_child(b, 0);
+    menu_paint();
 }
 
 static void style_open(lv_obj_t *scr)
@@ -1472,6 +1505,7 @@ static void style_open(lv_obj_t *scr)
         lv_obj_set_width(b, 240);
         lv_obj_align(b, LV_ALIGN_TOP_MID, 0, 108 + k * 66);
     }
+    menu_row_add(scr, 300); /* under the themes: how the 16 icons are laid out */
 }
 
 /* ================= games: a list of its own in the menu ================= */
