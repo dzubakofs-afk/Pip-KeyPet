@@ -66,7 +66,7 @@ static void icons_build(void) /* the honeycomb's and carousel's sprites: SDF art
         lv_draw_buf_t *b = sh.sprites[apps[i].icon];
         uint32_t col = apps[i].color ? apps[i].color : th->accent;
         if (!b) continue;
-        doodle_icon_565(apps[i].icon, col, 256, (uint16_t *)b->data, (int)(b->header.stride / 2), ICON);
+        doodle_icon_565a8(apps[i].icon, col, 256, b->data, (int)b->header.stride, ICON);
         lv_obj_invalidate(sh.icons[i]);
     }
 }
@@ -524,7 +524,7 @@ static int ring_slot(int i, float pos, int n)
 
 static void ring_fill(lv_draw_buf_t *b, int icon, uint32_t color, int shade, int side)
 {
-    if (b) doodle_icon_565(icon, color, shade, (uint16_t *)b->data, (int)(b->header.stride / 2), side);
+    if (b) doodle_icon_565a8(icon, color, shade, b->data, (int)b->header.stride, side);
 }
 
 static void ring_prepare(void)
@@ -534,9 +534,9 @@ static void ring_prepare(void)
     for (i = 0; i < app_count; i++) {
         uint32_t col = apps[i].color ? apps[i].color : th->accent;
         if (ring_dim[i] && ring_near[i] && ring_hot[i] && !ring_icons_dirty) continue;
-        if (!ring_dim[i]) ring_dim[i] = lv_draw_buf_create(RING_SM, RING_SM, LV_COLOR_FORMAT_RGB565_SWAPPED, 0);
-        if (!ring_near[i]) ring_near[i] = lv_draw_buf_create(RING_SM, RING_SM, LV_COLOR_FORMAT_RGB565_SWAPPED, 0);
-        if (!ring_hot[i]) ring_hot[i] = lv_draw_buf_create(RING_LG, RING_LG, LV_COLOR_FORMAT_RGB565_SWAPPED, 0);
+        if (!ring_dim[i]) ring_dim[i] = lv_draw_buf_create(RING_SM, RING_SM, LV_COLOR_FORMAT_RGB565A8, 0);
+        if (!ring_near[i]) ring_near[i] = lv_draw_buf_create(RING_SM, RING_SM, LV_COLOR_FORMAT_RGB565A8, 0);
+        if (!ring_hot[i]) ring_hot[i] = lv_draw_buf_create(RING_LG, RING_LG, LV_COLOR_FORMAT_RGB565A8, 0);
         ring_fill(ring_dim[i], apps[i].icon, col, 96, RING_SM);
         ring_fill(ring_near[i], apps[i].icon, col, 176, RING_SM);
         ring_fill(ring_hot[i], apps[i].icon, col, 256, RING_LG);
@@ -552,7 +552,7 @@ static void ring_bind(bool on)
     for (i = 0; i < app_count; i++) {
         lv_obj_t *img = sh.icons[i];
         lv_image_set_scale(img, 256);
-        lv_obj_set_style_opa(img, LV_OPA_COVER, 0); /* opaque: the panel copies RGB565, it does not blend */
+        lv_obj_set_style_opa(img, LV_OPA_COVER, 0); /* cover: RGB565A8 uses its own mask, not a second opacity */
         if (on && ring_dim[i]) {
             lv_image_set_src(img, ring_dim[i]);
             lv_obj_set_size(img, RING_SM, RING_SM);
@@ -587,6 +587,9 @@ static void ring_style_focus(int n, int focus)
         lv_obj_set_style_text_color(sh.hint, lv_color_hex(th->dim), 0);
         lv_obj_remove_flag(sh.hint, LV_OBJ_FLAG_HIDDEN);
     }
+    if (sh.icons[focus]) lv_obj_move_foreground(sh.icons[focus]); /* the large disc above its neighbours */
+    if (sh.name) lv_obj_move_foreground(sh.name);                 /* centre title stays above every disc */
+    if (sh.hint) lv_obj_move_foreground(sh.hint);
     ring_focus_drawn = focus;
 }
 
@@ -978,7 +981,7 @@ void shell_create(void)
     sh.menu_scr = lv_obj_create(NULL);
     lv_obj_remove_flag(sh.menu_scr, LV_OBJ_FLAG_SCROLLABLE);
     for (int i = 0; i < ICON_COUNT; i++) {
-        sh.sprites[i] = lv_draw_buf_create(ICON, ICON, LV_COLOR_FORMAT_RGB565_SWAPPED, 0);
+        sh.sprites[i] = lv_draw_buf_create(ICON, ICON, LV_COLOR_FORMAT_RGB565A8, 0);
         LV_ASSERT_MALLOC(sh.sprites[i]);
     }
     /* honeycomb: the first app in the middle, the rest spiralling out ring by ring */

@@ -211,16 +211,17 @@ static float glyph(int icon, float x, float y)
     return 1e9f;
 }
 
-static uint16_t rgb565s(int r, int g, int b)
+static uint16_t rgb565(int r, int g, int b)
 {
-    uint16_t c = (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
-    return (uint16_t)((c << 8) | (c >> 8));
+    return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
 }
 
-void doodle_icon_565(int icon, uint32_t color, int shade, uint16_t *px, int stride, int side)
+void doodle_icon_565a8(int icon, uint32_t color, int shade, uint8_t *buf, int stride, int side)
 {
-    int cr, cg, cb, x, y;
+    int cr, cg, cb, x, y, cstride = stride / 2;
     float rad, k;
+    uint16_t *px;
+    uint8_t *al;
     if (shade < 0) shade = 0;
     if (shade > 256) shade = 256;
     cr = ((color >> 16) & 255) * shade / 256;
@@ -228,13 +229,16 @@ void doodle_icon_565(int icon, uint32_t color, int shade, uint16_t *px, int stri
     cb = (color & 255) * shade / 256;
     rad = side * 0.5f - 1.0f;
     k = 100.0f / (2 * rad * 0.78f);
+    memset(buf, 0, (size_t)stride * side + (size_t)cstride * side); /* colour plane, then A8 */
+    px = (uint16_t *)buf;
+    al = buf + (size_t)stride * side;
     for (y = 0; y < side; y++) {
         float dy = y + 0.5f - side * 0.5f;
         for (x = 0; x < side; x++) {
-            float dx = x + 0.5f - side * 0.5f;
-            uint16_t c = 0;
-            if (hypotf(dx, dy) <= rad) c = glyph(icon, dx * k, dy * k) < 0 ? rgb565s(255, 255, 255) : rgb565s(cr, cg, cb);
-            px[y * stride + x] = c;
+            float dx = x + 0.5f - side * 0.5f, edge = rad - hypotf(dx, dy);
+            int a = edge >= 1.f ? 255 : edge <= 0.f ? 0 : (int)(edge * 255.f + 0.5f);
+            if (a) px[y * cstride + x] = glyph(icon, dx * k, dy * k) < 0 ? rgb565(255, 255, 255) : rgb565(cr, cg, cb);
+            al[y * cstride + x] = (uint8_t)a;
         }
     }
 }
