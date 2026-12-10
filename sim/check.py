@@ -344,7 +344,7 @@ for t in range(4):
     for a in app_ids:
         img, st = run(f"0.1:H{t} 0.3:o{a}", 0.9, "th")
         lit = sum(1 for y in range(0, 466, 6) for x in range(0, 466, 6) if abs(img.getpixel((x, y)) - img.getpixel((233, 8))) > 40)
-        want = "menu" if a == "games" and t in (1, 3) else a  # in the list menu, "games" turns the list into the games
+        want = "menu" if a == "games" else a  # games is the menu's own picker, in every style
         if st["screen"] != want or lit < 20: bad.append((a, st["screen"], lit))
     ok &= check(f"theme {t}: all {len(app_ids)} apps open and draw something", not bad, bad)
 

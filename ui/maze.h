@@ -4,18 +4,23 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define MAZE_MAX 12
+#define MAZE_MAX 16
+#define MAZE_LEVELS 5
 
 typedef struct {
     int n;                             /* cells a side */
+    int gi, gj;                        /* the finish cell; not always the far corner */
     float c, t, r;                     /* cell size, wall thickness, ball radius (px) */
     uint8_t right[MAZE_MAX][MAZE_MAX]; /* a wall between cell (i, j) and (i + 1, j)... */
     uint8_t down[MAZE_MAX][MAZE_MAX];  /* ...and between (i, j) and (i, j + 1); [i][j] is column i, row j */
     float x, y, vx, vy;                /* the ball */
 } maze_t;
 
-/* A new maze, one way between any two cells (a depth-first carve), the ball in the top left cell. */
+/* A new perfect maze (one way between any two cells), the ball in the top left, the finish in the bottom right. */
 void maze_new(maze_t *m, int n, float side, uint32_t seed);
+/* Level 0..4: 7, 9, 11, 13, 15. Early levels knock extra walls (loops); the last is a pure maze.
+   The finish is the farthest cell of a different region each level. */
+void maze_make(maze_t *m, int level, float side, uint32_t seed);
 /* Roll the ball for dt seconds pushed by (ax, ay) px/s^2: friction, small bounces off the walls, never through one. */
 void maze_step(maze_t *m, float ax, float ay, float dt);
 bool maze_done(const maze_t *m); /* the ball has reached the bottom right cell */

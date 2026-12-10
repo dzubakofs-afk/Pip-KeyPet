@@ -75,6 +75,39 @@ int main(void)
             }
             CHECK(moves > 30, "n=%d seed %u: the shaken ball hardly moved (%d cells)", sizes[s], seed, moves);
         }
+    /* the five levels: a real maze, a reachable finish, and five different cells */
+    {
+        int seen[MAZE_LEVELS][2], L;
+        for (L = 0; L < MAZE_LEVELS; L++) {
+            maze_t m;
+            int dist[MAZE_MAX][MAZE_MAX], i, j, reached = 0, other;
+            static const int di[4] = {1, 0, -1, 0}, dj[4] = {0, 1, 0, -1};
+            int qi[MAZE_MAX * MAZE_MAX], qj[MAZE_MAX * MAZE_MAX], h = 0, t = 0;
+            maze_make(&m, L, 308, 42);
+            CHECK(m.n == 7 + L * 2, "level %d: size %d", L + 1, m.n);
+            for (j = 0; j < m.n; j++)
+                for (i = 0; i < m.n; i++) dist[i][j] = -1;
+            dist[0][0] = 0, qi[0] = 0, qj[0] = 0, t = 1;
+            while (h < t) {
+                i = qi[h], j = qj[h++], reached++;
+                for (int d = 0; d < 4; d++) {
+                    int a = i + di[d], b = j + dj[d];
+                    if (a < 0 || b < 0 || a >= m.n || b >= m.n || maze_wall(&m, i, j, d) || dist[a][b] >= 0) continue;
+                    dist[a][b] = dist[i][j] + 1;
+                    qi[t] = a, qj[t++] = b;
+                }
+            }
+            CHECK(reached == m.n * m.n, "level %d: %d/%d reachable", L + 1, reached, m.n * m.n);
+            CHECK(dist[m.gi][m.gj] > m.n / 2, "level %d: finish (%d,%d) is only %d steps away", L + 1, m.gi, m.gj, dist[m.gi][m.gj]);
+            {
+                float c = 308.0f / m.n, ox = (m.gi + 0.5f) * c - 154, oy = (m.gj + 0.5f) * c - 154;
+                CHECK(ox * ox + oy * oy < 220.0f * 220.0f, "level %d: finish outside the glass", L + 1);
+            }
+            for (other = 0; other < L; other++)
+                CHECK(seen[other][0] != m.gi || seen[other][1] != m.gj, "level %d repeats finish (%d,%d)", L + 1, m.gi, m.gj);
+            seen[L][0] = m.gi, seen[L][1] = m.gj;
+        }
+    }
     puts("maze_test ok");
     return 0;
 }

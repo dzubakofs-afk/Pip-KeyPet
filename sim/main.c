@@ -37,6 +37,8 @@
 #include "voice.h"
 #include "charge.h"
 #include "weather.h"
+
+extern int maze_demo_level;
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -121,6 +123,7 @@ static void run_event(const char *ev)
     else if (ev[0] == 'Q') blowing = !blowing, room_db = room_db < 0 ? 30 : room_db;
     else if (ev[0] == 'J') shell_battery(atoi(ev + 1), strchr(ev, '+') != NULL);
     else if (ev[0] == 'w') weather_demo(ev[1] ? ev[1] - '0' : 1); /* W is walking */
+    else if (ev[0] == 'f') maze_demo_level = atoi(ev + 1); /* the next Лабиринт opens on this level, 1..5 */
     else if (ev[0] == 'W') walking = !walking, walk_g = (float)atof(ev + 1);
     else if (ev[0] == 'p') shell_button(atoi(ev + 1)), shell_button_up(atoi(ev + 1));
     else if (ev[0] == 'n' && pip_find_mood(ev + 1) >= 0) pip_set_mood(pip_find_mood(ev + 1));

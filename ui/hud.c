@@ -19,9 +19,16 @@ void hud_create(lv_obj_t *parent)
     lv_obj_set_size(wx, 96, 28);
     lv_obj_align(wx, LV_ALIGN_BOTTOM_LEFT, 70, -78); /* inside the glass, clear of the eyes */
     lv_obj_remove_flag(wx, LV_OBJ_FLAG_CLICKABLE);
-    ibuf = lv_draw_buf_create(22, 22, LV_COLOR_FORMAT_RGB565, 0);
+    lv_obj_set_style_bg_opa(wx, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(wx, 0, 0);
+    lv_obj_set_style_shadow_width(wx, 0, 0);
+    /* ARGB so the unpainted pixels stay transparent. RGB565 stored that "clear" as opaque black. */
+    ibuf = lv_draw_buf_create(22, 22, LV_COLOR_FORMAT_ARGB8888, 0);
     wx_icon = lv_canvas_create(wx);
     lv_canvas_set_draw_buf(wx_icon, ibuf);
+    lv_obj_set_style_bg_opa(wx_icon, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(wx_icon, 0, 0);
+    lv_obj_set_style_shadow_width(wx_icon, 0, 0);
     lv_obj_align(wx_icon, LV_ALIGN_LEFT_MID, 0, 0);
     wx_temp = lv_label_create(wx);
     lv_obj_set_style_text_font(wx_temp, th->small, 0);

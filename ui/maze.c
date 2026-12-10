@@ -52,6 +52,72 @@ void maze_new(maze_t *m, int n, float side, uint32_t seed)
         stack[top][0] = (uint8_t)a, stack[top][1] = (uint8_t)b, top++;
     }
     m->x = m->y = m->c * 0.5f;
+    m->gi = n - 1, m->gj = n - 1;
+}
+
+static void open_extra(maze_t *m, uint32_t *s, int extra)
+{
+    int guard = 0;
+    while (extra > 0 && guard++ < m->n * m->n * 8) {
+        int i = (int)(next(s) % (uint32_t)m->n), j = (int)(next(s) % (uint32_t)m->n), d = (int)(next(s) % 4);
+        if ((d == 0 && i >= m->n - 1) || (d == 1 && j >= m->n - 1) || (d == 2 && i <= 0) || (d == 3 && j <= 0)) continue;
+        if (!maze_wall(m, i, j, d)) continue;
+        if (d == 0) m->right[i][j] = 0;
+        else if (d == 1) m->down[i][j] = 0;
+        else if (d == 2) m->right[i - 1][j] = 0;
+        else m->down[i][j - 1] = 0;
+        extra--;
+    }
+}
+
+static void distances(const maze_t *m, int dist[MAZE_MAX][MAZE_MAX])
+{
+    static const int di[4] = {1, 0, -1, 0}, dj[4] = {0, 1, 0, -1};
+    int qi[MAZE_MAX * MAZE_MAX], qj[MAZE_MAX * MAZE_MAX], h = 0, t = 0, i, j, d;
+    for (j = 0; j < m->n; j++)
+        for (i = 0; i < m->n; i++) dist[i][j] = -1;
+    dist[0][0] = 0, qi[t] = 0, qj[t++] = 0;
+    while (h < t) {
+        i = qi[h], j = qj[h++];
+        for (d = 0; d < 4; d++) {
+            int a = i + di[d], b = j + dj[d];
+            if (a < 0 || b < 0 || a >= m->n || b >= m->n || maze_wall(m, i, j, d) || dist[a][b] >= 0) continue;
+            dist[a][b] = dist[i][j] + 1;
+            qi[t] = a, qj[t++] = b;
+        }
+    }
+}
+
+/* five regions that do not share a cell, so five levels cannot land on one corner */
+static int in_region(int level, int n, int i, int j)
+{
+    int h = n / 2;
+    if (level == 0) return i > h && j > h;             /* south-east */
+    if (level == 1) return i > h && j < h;             /* north-east */
+    if (level == 2) return i < h && j > h;             /* south-west */
+    if (level == 3) return i == h && !(i == 0 && j == 0); /* the middle column */
+    return j == h && i != h;                           /* the middle row, not the centre already taken */
+}
+
+void maze_make(maze_t *m, int level, float side, uint32_t seed)
+{
+    static const int ns[MAZE_LEVELS] = {7, 9, 11, 13, 15};
+    static const int loops[MAZE_LEVELS] = {8, 4, 2, 1, 0}; /* fewer shortcuts as the grid grows */
+    int dist[MAZE_MAX][MAZE_MAX], i, j, best = -1, bi = 0, bj = 0;
+    uint32_t s;
+    if (level < 0) level = 0;
+    if (level >= MAZE_LEVELS) level = MAZE_LEVELS - 1;
+    maze_new(m, ns[level], side, seed);
+    s = seed ? seed ^ 0xA5A5A5A5u : 0xA5A5A5A5u;
+    open_extra(m, &s, loops[level]);
+    distances(m, dist);
+    for (j = 0; j < m->n; j++)
+        for (i = 0; i < m->n; i++) {
+            if (!in_region(level, m->n, i, j) || dist[i][j] < 0) continue;
+            if (dist[i][j] > best) best = dist[i][j], bi = i, bj = j;
+        }
+    if (best < 0) bi = m->n - 1, bj = m->n - 1; /* still inside the square, and the carve reached it */
+    m->gi = bi, m->gj = bj;
 }
 
 /* the walls of cell (i, j)'s right and lower sides, and the rim on the left and the top for the first ones */
@@ -126,6 +192,6 @@ void maze_step(maze_t *m, float ax, float ay, float dt)
 
 bool maze_done(const maze_t *m)
 {
-    float g = (m->n - 0.5f) * m->c, dx = m->x - g, dy = m->y - g;
-    return dx * dx + dy * dy < m->c * m->c * 0.1f;
+    float gx = (m->gi + 0.5f) * m->c, gy = (m->gj + 0.5f) * m->c, dx = m->x - gx, dy = m->y - gy;
+    return dx * dx + dy * dy < m->c * m->c * 0.16f;
 }

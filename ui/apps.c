@@ -1020,20 +1020,20 @@ static void game_close(void)
     if (gm.best >= 3) pip_action(PIP_ACT_PLAY); /* playing with him counts */
 }
 
-/* ================= maze: tilt the ball from the top left corner to the mark in the bottom right ================= */
-/* Four sizes, each solved maze leads to a bigger one; the top button deals a new one. The walls are one A8 image in
-   the theme's ink, drawn once a maze; the ball and the mark are small objects. The physics is ui/maze.c. */
+/* ================= maze: tilt the ball to the mark. Five levels, then a win. ================= */
+/* The walls are one A8 image in the theme's ink, drawn once a maze; the ball and the mark are small objects.
+   The physics is ui/maze.c. Leaving, the top button, or a finished run all come back to level 1. */
 
 #define MZ_SIDE 308                /* the maze's square, centred: its corners stay inside the round glass */
 #define MZ_IMG (MZ_SIDE + 12)      /* the walls' image, with room for their thickness round the edge */
 #define MZ_PUSH 1100               /* px/s^2 for a tilt of 1 g */
-static const int mz_sizes[] = {6, 8, 10, 12};
+int maze_demo_level = -1;          /* sim: 1..5, the next open starts there */
 static struct {
     maze_t m;
     lv_obj_t *walls, *ball, *goal, *label;
     lv_timer_t *timer;
     float bx, by, gx, gy, next_in; /* the hand's usual pose, the push now; next_in > 0: solved, the next one comes */
-    bool calibrated;
+    bool calibrated, won;
     int level, solved;
     uint32_t last;
 } mz;
@@ -1083,20 +1083,43 @@ static void mz_place(lv_obj_t *o, float x, float y) /* centre an object on a maz
                    (int32_t)lroundf((SCR - MZ_SIDE) / 2 + y) - lv_obj_get_height(o) / 2);
 }
 
+static void mz_caption(void)
+{
+    char s[48];
+    if (!TH_TERMINAL) {
+        lv_obj_set_style_text_font(mz.label, th->small, 0);
+        lv_obj_align(mz.label, LV_ALIGN_TOP_MID, 0, 28); /* above the square: the maze starts near y = 79 */
+    }
+    if (mz.won) snprintf(s, sizeof s, TH_TERMINAL ? "победа // с начала" : "победа");
+    else if (TH_TERMINAL) snprintf(s, sizeof s, "пип-01 // уровень %d/5", mz.level + 1);
+    else snprintf(s, sizeof s, "уровень %d/5", mz.level + 1);
+    lv_label_set_text(mz.label, th_label(s));
+    if (mz.won && !TH_TERMINAL) lv_obj_align(mz.label, LV_ALIGN_CENTER, 0, -8);
+}
+
 static void mz_new(void)
 {
-    maze_new(&mz.m, mz_sizes[mz.level], MZ_SIDE, lv_rand(1, 0x7FFFFFFF));
-    mz.next_in = 0;
+    maze_make(&mz.m, mz.level, MZ_SIDE, lv_rand(1, 0x7FFFFFFF));
+    mz.next_in = 0, mz.won = false;
+    lv_obj_remove_flag(mz.walls, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(mz.ball, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(mz.goal, LV_OBJ_FLAG_HIDDEN);
     mz_draw();
     int d = (int)(mz.m.r * 2), g = (int)(mz.m.c * 0.44f);
     lv_obj_set_size(mz.ball, d, d);
     lv_obj_set_size(mz.goal, g, g);
-    mz_place(mz.goal, (mz.m.n - 0.5f) * mz.m.c, (mz.m.n - 0.5f) * mz.m.c);
+    mz_place(mz.goal, (mz.m.gi + 0.5f) * mz.m.c, (mz.m.gj + 0.5f) * mz.m.c);
     mz_place(mz.ball, mz.m.x, mz.m.y);
-    char s[48];
-    if (TH_TERMINAL) snprintf(s, sizeof s, "пип-01 // лабиринт %d/4", mz.level + 1);
-    else snprintf(s, sizeof s, "уровень %d", mz.level + 1);
-    lv_label_set_text(mz.label, th_label(s));
+    mz_caption();
+}
+
+static void mz_win(void)
+{
+    mz.won = true;
+    lv_obj_add_flag(mz.walls, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(mz.ball, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(mz.goal, LV_OBJ_FLAG_HIDDEN);
+    mz_caption();
 }
 
 static void mz_tick(lv_timer_t *t)
@@ -1104,15 +1127,18 @@ static void mz_tick(lv_timer_t *t)
     (void)t;
     float dt = fminf(lv_tick_elaps(mz.last) / 1000.0f, 0.05f); /* never more than half a cell a frame: see maze_test */
     mz.last = lv_tick_get();
-    if (mz.next_in > 0) { /* solved: a moment to see it, then a bigger one */
-        if ((mz.next_in -= dt) <= 0) mz.level = mz.level + 1 < 4 ? mz.level + 1 : 3, mz_new();
+    if (mz.won) return;
+    if (mz.next_in > 0) { /* solved: a moment to see it, then the next grid */
+        if ((mz.next_in -= dt) <= 0) mz.level++, mz_new();
         return;
     }
     maze_step(&mz.m, mz.gx * MZ_PUSH, mz.gy * MZ_PUSH, dt);
     mz_place(mz.ball, mz.m.x, mz.m.y);
     if (maze_done(&mz.m)) {
-        mz.solved++, mz.next_in = 0.8f;
+        mz.solved++;
         voice_say(VOICE_HAPPY);
+        if (mz.level + 1 >= MAZE_LEVELS) mz_win();
+        else mz.next_in = 0.8f;
     }
 }
 
@@ -1125,18 +1151,21 @@ static void mz_imu(float ax, float ay, float az, float dt)
     mz.gx = -(ax - mz.bx), mz.gy = ay - mz.by; /* downhill on the screen */
 }
 
-static bool mz_button(int id) /* top: another maze of this size */
+static bool mz_button(int id) /* top: back to level 1 */
 {
     if (id != PIP_BTN_PWR) return false;
+    mz.level = 0;
     mz_new();
     return true;
 }
 
 static void mz_open(lv_obj_t *scr)
 {
-    int level = mz.level, solved = mz.solved;
+    int solved = mz.solved, demo = maze_demo_level;
     memset(&mz, 0, sizeof mz);
-    mz.level = level, mz.solved = solved;
+    maze_demo_level = -1;
+    mz.solved = solved;
+    mz.level = demo >= 1 && demo <= MAZE_LEVELS ? demo - 1 : 0; /* leaving always came back to level 1 */
     if (!mz_buf) mz_buf = lv_draw_buf_create(MZ_IMG, MZ_IMG, LV_COLOR_FORMAT_A8, 0);
     LV_ASSERT_MALLOC(mz_buf);
     mz.walls = lv_image_create(scr);
@@ -1163,7 +1192,8 @@ static void mz_open(lv_obj_t *scr)
 
 static void mz_close(void)
 {
-    lv_timer_delete(mz.timer);
+    if (mz.timer) lv_timer_delete(mz.timer), mz.timer = NULL;
+    mz.level = 0, mz.won = false; /* the next open is level 1 again */
     if (mz.solved) pip_action(PIP_ACT_PLAY); /* playing with him counts */
 }
 
@@ -2249,16 +2279,16 @@ const app_t apps[] = {
     {.id = "study", .name = "Учёба", .icon = ICON_STUDY, .color = 0x64D2FF, .open = study_open, .close = study_close,
      .vertical = true, .awake = true},
     /* the games, listed by "games" and not in the menu */
-    {.id = "ball", .name = "Шарик", .icon = ICON_GAME, .color = 0xDB34F2, .open = game_open, .close = game_close, .imu = game_imu,
+    {.id = "ball", .name = "Шарик", .icon = ICON_GAME, .color = 0x64D2FF, .open = game_open, .close = game_close, .imu = game_imu,
      .button = game_button, .group = "games"},
-    {.id = "xo", .name = "Крестики-нолики", .icon = ICON_XO, .open = xo_open, .close = xo_close, .group = "games"},
-    {.id = "eight", .name = "Шар-восьмёрка", .icon = ICON_EIGHT, .open = e8_open, .close = e8_close, .imu = e8_imu, .button = e8_button,
+    {.id = "xo", .name = "Крестики-нолики", .icon = ICON_XO, .color = 0xFF375F, .open = xo_open, .close = xo_close, .group = "games"},
+    {.id = "eight", .name = "Шар-восьмёрка", .icon = ICON_EIGHT, .color = 0x0A84FF, .open = e8_open, .close = e8_close, .imu = e8_imu, .button = e8_button,
      .group = "games"},
-    {.id = "coin", .name = "Монетка", .icon = ICON_COIN, .open = cn_open, .close = cn_close, .imu = cn_imu, .button = cn_button,
+    {.id = "coin", .name = "Монетка", .icon = ICON_COIN, .color = 0xFFD60A, .open = cn_open, .close = cn_close, .imu = cn_imu, .button = cn_button,
      .group = "games"},
-    {.id = "dice", .name = "Кубик", .icon = ICON_DICE, .open = dc_open, .close = dc_close, .imu = dc_imu, .button = dc_button,
+    {.id = "dice", .name = "Кубик", .icon = ICON_DICE, .color = 0xFF6A00, .open = dc_open, .close = dc_close, .imu = dc_imu, .button = dc_button,
      .group = "games"},
-    {.id = "maze", .name = "Лабиринт", .icon = ICON_MAZE, .open = mz_open, .close = mz_close, .imu = mz_imu, .button = mz_button,
+    {.id = "maze", .name = "Лабиринт", .icon = ICON_MAZE, .color = 0x30D158, .open = mz_open, .close = mz_close, .imu = mz_imu, .button = mz_button,
      .group = "games"},
     {.id = "snake", .name = "Змейка", .icon = ICON_SNAKE, .color = 0x34C759, .open = snake_open, .close = snake_close,
      .vertical = true, .awake = true, .group = "games"},

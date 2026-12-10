@@ -105,9 +105,12 @@ void weather_open(lv_obj_t *scr)
 {
     card = scr;
     th_header(scr, "погода", 36);
-    ibuf = lv_draw_buf_create(22, 22, LV_COLOR_FORMAT_RGB565, 0);
+    ibuf = lv_draw_buf_create(22, 22, LV_COLOR_FORMAT_ARGB8888, 0);
     icon = lv_canvas_create(scr);
     lv_canvas_set_draw_buf(icon, ibuf);
+    lv_obj_set_style_bg_opa(icon, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(icon, 0, 0);
+    lv_obj_set_style_shadow_width(icon, 0, 0);
     lv_obj_align(icon, LV_ALIGN_TOP_MID, -78, 112);
     temp_l = th_text_at(scr, th->body, th->text, "", -1, 112);
     txt_l = th_text_at(scr, th->body, th->text, "", -1, 168);
