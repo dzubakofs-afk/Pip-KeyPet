@@ -271,13 +271,16 @@ static void car_input(lv_event_code_t code, lv_point_t p)
 
 /* ---------- honeycomb: three baked disc sizes, positions only while the finger moves ---------- */
 
-#define HEX_LG 112
-#define HEX_MD 74
-#define HEX_SM 48
-static lv_draw_buf_t *hexb[24][3];
+#define HEX_STEPS 8
+#define HEX_LG 120 /* the largest baked disc; the games grid uses this one */
+static const int hex_side[HEX_STEPS] = {36, 48, 60, 72, 84, 96, 108, 120};
+static lv_draw_buf_t *hexb[24][HEX_STEPS];
 static int8_t hex_bucket[24];
 static int hex_focus_drawn = -2;
-static uint32_t hex_drew;
+static int hex_phase; /* 0 idle, 1 open, 2 close, 3 pop the tapped cell, 4 ease the pan to centre */
+static int hex_after, hex_after_app, hex_pop, hex_leaving, hex_moved;
+static uint32_t hex_phase_t;
+static float hex_snap_x0, hex_snap_y0, hex_snap_x1, hex_snap_y1;
 
 static void raise_bat(void)
 {
@@ -298,7 +301,7 @@ static void icon_unsr(const void *src)
 static void hex_drop(int i)
 {
     int s;
-    for (s = 0; s < 3; s++)
+    for (s = 0; s < HEX_STEPS; s++)
         if (hexb[i][s]) icon_unsr(hexb[i][s]), lv_draw_buf_destroy(hexb[i][s]), hexb[i][s] = NULL;
     hex_bucket[i] = -1;
 }
@@ -311,27 +314,27 @@ static void hex_free(void)
     hex_focus_drawn = -2;
 }
 
-static void hex_bake(void) /* only the icons on screen: the games grid does not keep the whole menu */
+static void hex_bake(void) /* only the icons on screen: eight sizes, no live zoom */
 {
-    static const int side[3] = {HEX_SM, HEX_MD, HEX_LG};
     int i, s, missing = 0;
     for (i = 0; i < 24; i++) {
         int in = i >= sh.lo && i < sh.lo + sh.n;
         if (!in) { hex_drop(i); continue; }
-        for (s = 0; s < 3; s++)
+        for (s = 0; s < HEX_STEPS; s++)
             if (!hexb[i][s]) missing = 1;
     }
     if (!hex_dirty && !missing) return;
     for (i = sh.lo; i < sh.lo + sh.n && i < 24; i++) {
         uint32_t col = app_col(i);
-        for (s = 0; s < 3; s++) {
+        for (s = 0; s < HEX_STEPS; s++) {
+            int shade = 110 + s * (146 / (HEX_STEPS - 1)); /* dim at the rim, full colour in the middle */
             if (!hexb[i][s]) {
-                hexb[i][s] = lv_draw_buf_create(side[s], side[s], LV_COLOR_FORMAT_RGB565A8, 0);
+                hexb[i][s] = lv_draw_buf_create(hex_side[s], hex_side[s], LV_COLOR_FORMAT_RGB565A8, 0);
                 LV_ASSERT_MALLOC(hexb[i][s]);
             }
             if (hex_dirty || missing)
-                doodle_icon_565a8(apps[i].icon, col, s == 2 ? 256 : s == 1 ? 176 : 96, hexb[i][s]->data,
-                                  (int)hexb[i][s]->header.stride, side[s]);
+                doodle_icon_565a8(apps[i].icon, col, shade, hexb[i][s]->data,
+                                  (int)hexb[i][s]->header.stride, hex_side[s]);
         }
         hex_bucket[i] = -1;
     }
@@ -351,9 +354,11 @@ static float hex_place(int i, float *x, float *y)
 
 static int hex_bucket_of(float k)
 {
-    if (k >= 0.72f) return 2;
-    if (k >= 0.40f) return 1;
-    return 0;
+    int b;
+    if (k < 0) k = 0;
+    if (k > 1) k = 1;
+    b = (int)(k * (HEX_STEPS - 0.01f));
+    return b >= HEX_STEPS ? HEX_STEPS - 1 : b;
 }
 
 /* a few games, centred, not a scroll: 8 lands as 3 / 2 / 3 */
@@ -407,15 +412,15 @@ static int hex_focus(void) /* app index closest to the middle */
 
 static void hex_show(int i, int bucket, int px, int py)
 {
-    static const int side[3] = {HEX_SM, HEX_MD, HEX_LG};
     lv_obj_t *img = sh.icons[i];
+    int side = hex_side[bucket];
     if (lv_obj_has_flag(img, LV_OBJ_FLAG_HIDDEN)) lv_obj_remove_flag(img, LV_OBJ_FLAG_HIDDEN);
     if (hex_bucket[i] != bucket) {
         hex_bucket[i] = (int8_t)bucket;
         lv_image_set_src(img, hexb[i][bucket]);
-        lv_obj_set_size(img, side[bucket], side[bucket]);
-        lv_image_set_pivot(img, side[bucket] / 2, side[bucket] / 2);
-        lv_image_set_scale(img, 256); /* no live zoom: the size is a baked disc */
+        lv_obj_set_size(img, side, side);
+        lv_image_set_pivot(img, side / 2, side / 2);
+        lv_image_set_scale(img, 256); /* nearest baked disc: no live image transform */
         lv_obj_set_style_opa(img, LV_OPA_COVER, 0);
     }
     if (lv_obj_get_x(img) != px || lv_obj_get_y(img) != py) lv_obj_set_pos(img, px, py);
@@ -431,7 +436,7 @@ static void hex_games_layout(void)
         if (!sh.icons[i]) continue;
         if (k < 0 || k >= sh.n) { lv_obj_add_flag(sh.icons[i], LV_OBJ_FLAG_HIDDEN); continue; }
         games_xy(k, sh.n, &x, &y);
-        hex_show(i, 2, (int)(SCR / 2 + x - HEX_LG / 2), (int)(SCR / 2 + y - HEX_LG / 2));
+        hex_show(i, HEX_STEPS - 1, (int)(SCR / 2 + x - HEX_LG / 2), (int)(SCR / 2 + y - HEX_LG / 2));
     }
     f = hex_focus();
     if (f != hex_focus_drawn) {
@@ -442,18 +447,55 @@ static void hex_games_layout(void)
     raise_bat();
 }
 
+static float ease_out(float t)
+{
+    float u;
+    if (t < 0) return 0;
+    if (t > 1) return 1;
+    u = 1 - t;
+    return 1 - u * u * u;
+}
+
+static float ease_back(float t) /* a small overshoot, then it settles */
+{
+    float c1 = 0.6f, c3, u;
+    if (t < 0) return 0;
+    if (t > 1) return 1;
+    c3 = c1 + 1, u = t - 1;
+    return 1 + c3 * u * u * u + c1 * u * u;
+}
+
+static void hex_anim_open(void)
+{
+    hex_phase = 1;
+    hex_phase_t = lv_tick_get();
+    sh.vx = sh.vy = 0;
+}
+
 static void hex_layout(void)
 {
     int i, f;
+    float open_u = 1, close_u = 0;
     if (sh.group) { hex_games_layout(); return; }
     hex_bake();
+    if (hex_phase == 1) open_u = ease_out((lv_tick_elaps(hex_phase_t)) / 250.0f);
+    if (hex_phase == 2) close_u = ease_out((lv_tick_elaps(hex_phase_t)) / 220.0f);
     f = hex_focus();
     for (i = 0; i < app_count; i++) {
-        float x, y, k = hex_place(i, &x, &y);
+        float x, y, k = hex_place(i, &x, &y), dist, delay, local, grow, e;
         int bucket, side, px, py;
-        if (k < 0.10f) { lv_obj_add_flag(sh.icons[i], LV_OBJ_FLAG_HIDDEN); continue; }
-        bucket = hex_bucket_of(k);
-        side = bucket == 2 ? HEX_LG : bucket == 1 ? HEX_MD : HEX_SM;
+        dist = hypotf(sh.hx[i], sh.hy[i]) / HEX_R;
+        if (dist > 1) dist = 1;
+        delay = 0.38f * dist; /* outer cells start later; the whole open is 250 ms */
+        local = delay >= 1 ? 1 : (open_u - delay) / (1 - delay);
+        grow = ease_out(local);
+        if (hex_phase == 2) grow = 1 - close_u;
+        e = grow;
+        if (hex_phase == 3 && i == hex_pop) e = 1; /* the tapped cell stays full while it pops */
+        x *= e, y *= e, k *= e;
+        if (k < 0.08f) { lv_obj_add_flag(sh.icons[i], LV_OBJ_FLAG_HIDDEN); continue; }
+        bucket = (hex_phase == 3 && i == hex_pop) ? HEX_STEPS - 1 : hex_bucket_of(k);
+        side = hex_side[bucket];
         px = (int)(SCR / 2 + x - side / 2);
         py = (int)(SCR / 2 + y - side / 2);
         hex_show(i, bucket, px, py);
@@ -464,6 +506,7 @@ static void hex_layout(void)
         if (sh.icons[f]) lv_obj_move_foreground(sh.icons[f]); /* the centre disc above its neighbours */
         lv_label_set_text(sh.name, th_label(apps[f].name));
         lv_obj_set_style_opa(sh.name, LV_OPA_COVER, 0);
+        if (hex_phase == 0 || hex_phase == 4) menu_detent(f);
         hex_focus_drawn = f;
     }
     raise_bat(); /* after the focus raise, so a disc never covers the charge chip */
@@ -475,15 +518,40 @@ static void hex_clamp(void)
     sh.pan_y = fmaxf(-sh.max_y, fminf(-sh.min_y, sh.pan_y));
 }
 
-static void hex_glide(lv_timer_t *t) /* inertia after a flick */
+static void hex_glide(lv_timer_t *t) /* 30 fps: drag, the open, the close and the snap. Not every touch sample. */
 {
+    int work = 0;
     (void)t;
-    if (sh.group || lv_screen_active() != sh.menu_scr || sh.style != MENU_HONEYCOMB ||
-        (fabsf(sh.vx) < 0.02f && fabsf(sh.vy) < 0.02f)) return;
-    sh.pan_x += sh.vx * 33, sh.pan_y += sh.vy * 33;
-    sh.vx *= 0.82f, sh.vy *= 0.82f;
-    hex_clamp();
+    if (sh.group || lv_screen_active() != sh.menu_scr || sh.style != MENU_HONEYCOMB) return;
+    if (hex_phase == 4) {
+        float e = ease_back((lv_tick_elaps(hex_phase_t)) / 220.0f);
+        sh.pan_x = hex_snap_x0 + (hex_snap_x1 - hex_snap_x0) * e;
+        sh.pan_y = hex_snap_y0 + (hex_snap_y1 - hex_snap_y0) * e;
+        if (e >= 1) hex_phase = 0;
+        work = 1;
+    } else if (fabsf(sh.vx) >= 0.02f || fabsf(sh.vy) >= 0.02f) {
+        sh.pan_x += sh.vx * 33, sh.pan_y += sh.vy * 33;
+        sh.vx *= 0.82f, sh.vy *= 0.82f;
+        hex_clamp();
+        work = 1;
+    }
+    if (hex_phase == 1 && lv_tick_elaps(hex_phase_t) >= 250) hex_phase = 0, work = 1;
+    if (hex_phase == 1 || hex_phase == 2) work = 1;
+    if (hex_phase == 3 && lv_tick_elaps(hex_phase_t) >= 160) {
+        int app = hex_after_app;
+        hex_phase = 0;
+        open_app(app);
+        return;
+    }
+    if (hex_phase == 3) work = 1;
+    if (hex_moved) work = 1, hex_moved = 0;
+    if (!work) return;
     hex_layout();
+    if (hex_phase == 2 && lv_tick_elaps(hex_phase_t) >= 220) {
+        hex_phase = 0;
+        hex_leaving = 1;
+        if (hex_after == 1) shell_home();
+    }
 }
 
 static void hex_input(lv_event_code_t code, lv_point_t p)
@@ -503,28 +571,43 @@ static void hex_input(lv_event_code_t code, lv_point_t p)
         }
         return;
     }
+    if (hex_phase == 1) hex_phase = 0; /* a finger cuts the open short */
     if (code == LV_EVENT_PRESSED) {
         sh.vx = sh.vy = 0;
+        hex_phase = hex_phase == 4 ? 0 : hex_phase;
     } else if (code == LV_EVENT_PRESSING) {
         uint32_t el = lv_tick_elaps(sh.last_tick);
         float mx = p.x - sh.last.x, my = p.y - sh.last.y;
         sh.pan_x += mx, sh.pan_y += my;
         if (el > 0) sh.vx = 0.6f * sh.vx + 0.4f * mx / el, sh.vy = 0.6f * sh.vy + 0.4f * my / el;
-        if (lv_tick_elaps(hex_drew) < 33) return; /* ~30 fps, same as the ring */
-        hex_drew = lv_tick_get();
         hex_clamp();
-        hex_layout();
+        hex_moved = 1; /* the 33 ms timer draws; a touch sample does not */
     } else if (code == LV_EVENT_RELEASED) {
-        if (abs(dx) > 12 || abs(dy) > 12) return; /* it was a drag: let it glide */
+        if (abs(dx) > 12 || abs(dy) > 12) {
+            int focus = hex_focus();
+            sh.vx = sh.vy = 0;
+            hex_snap_x0 = sh.pan_x, hex_snap_y0 = sh.pan_y;
+            hex_snap_x1 = -sh.hx[focus], hex_snap_y1 = -sh.hy[focus];
+            hex_phase = 4;
+            hex_phase_t = lv_tick_get();
+            return; /* ease the nearest icon to the middle */
+        }
         sh.vx = sh.vy = 0;
         int hit = -1;
         float best = 0;
         for (int i = 0; i < app_count; i++) {
             float x, y, k = hex_place(i, &x, &y);
-            int side = hex_bucket[i] == 2 ? HEX_LG : hex_bucket[i] == 1 ? HEX_MD : HEX_SM;
+            int side = hex_bucket[i] >= 0 ? hex_side[hex_bucket[i]] : HEX_LG;
             if (k > best && hypotf(p.x - SCR / 2 - x, p.y - SCR / 2 - y) < side / 2) best = k, hit = i;
         }
-        if (hit >= 0) { open_app(hit); return; }
+        if (hit >= 0) { /* grow, then open */
+            hex_pop = hit;
+            hex_after_app = hit;
+            hex_phase = 3;
+            hex_phase_t = lv_tick_get();
+            hex_layout();
+            return;
+        }
         if (lv_tick_elaps(sh.last_empty_tap) < 400) shell_home(); /* double tap on nothing: back to Pip */
         sh.last_empty_tap = lv_tick_get();
     }
@@ -949,7 +1032,11 @@ void shell_choose_menu(int style)
 void shell_set_menu_style(int style)
 {
     if (style < 0 || style > MENU_RING) style = MENU_LIST;
-    sh.style = style;
+    {
+        int was = sh.style;
+        sh.style = style;
+        if (style == MENU_HONEYCOMB && was != MENU_HONEYCOMB && !sh.group) hex_anim_open();
+    }
     sh.vx = sh.vy = 0;
     if (style != MENU_RING) ring_free();
     if (style != MENU_HONEYCOMB) hex_free();
@@ -1074,6 +1161,7 @@ static void go(lv_obj_t *scr, lv_screen_load_anim_t anim, uint32_t ms, bool dele
 
 static void show_menu(lv_screen_load_anim_t anim)
 {
+    if (sh.style == MENU_HONEYCOMB && !sh.group) hex_anim_open();
     layout();
     go(sh.menu_scr, anim, 250, false);
 }
@@ -1194,6 +1282,13 @@ void shell_updating(void)
 void shell_home(void)
 {
     if (lv_screen_active() == sh.pip_scr) return;
+    if (!hex_leaving && !sh.group && sh.style == MENU_HONEYCOMB && lv_screen_active() == sh.menu_scr) {
+        hex_phase = 2; /* shrink toward the middle, then leave */
+        hex_phase_t = lv_tick_get();
+        hex_after = 1;
+        return;
+    }
+    hex_leaving = 0;
     if (sh.group) group_leave(); /* the menu comes back as the menu */
     bool app = sh.open >= 0;
     close_app();
