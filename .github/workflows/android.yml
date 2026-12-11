@@ -17,7 +17,15 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: android-actions/setup-android@v3
+      - name: Android SDK
+        run: |
+          if [ -z "${ANDROID_HOME:-}" ]; then
+            echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
+            echo "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
+            ANDROID_HOME=/usr/local/lib/android/sdk
+          fi
+          SM=$(find "$ANDROID_HOME" -path '*cmdline-tools*' -name sdkmanager | head -1)
+          yes | "$SM" --sdk_root="$ANDROID_HOME" "platforms;android-34" "build-tools;34.0.0"
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.11.1"
