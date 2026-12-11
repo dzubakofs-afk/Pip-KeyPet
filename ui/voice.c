@@ -1,6 +1,6 @@
 #include "voice.h"
-#include "shell.h"
 #include <math.h>
+#include <stdbool.h>
 #include <string.h>
 
 #define MAX_SYL 14
@@ -123,9 +123,16 @@ static void compose(phrase_t *p, int sound)
 }
 
 void voice_init(int rate) { v.rate = rate; v.i = v.cur.n = 0; v.rng = 0x1234567u; v.noise = 99; v.clip = NULL; v.clip_i = v.clip_n = 0; }
+static int forced_bat = -2; /* tests override the shell */
+void voice_force_battery(int pct) { forced_bat = pct; }
+__attribute__((weak)) int shell_battery_level(bool *charging)
+{
+    if (charging) *charging = false;
+    return -1; /* unknown: do not mute. The firmware's shell.c replaces this. */
+}
 static int voice_low_bat(void) /* under 20% the speaker stays quiet, charging or not */
 {
-    int pct = shell_battery_level(NULL);
+    int pct = forced_bat > -2 ? forced_bat : shell_battery_level(NULL);
     return pct >= 0 && pct < 20;
 }
 void voice_say(int sound)
@@ -133,14 +140,19 @@ void voice_say(int sound)
     if (voice_low_bat()) return;
     if (sound >= 0 && sound < VOICE_COUNT) v.pending = sound;
 }
-void voice_clip(const int16_t *pcm, int n, float gain)
+static void voice_clip_play(const int16_t *pcm, int n, float gain)
 {
-    if (voice_low_bat()) return;
     if (!pcm || n <= 0 || v.volume <= 0) return;
     v.clip_i = v.clip_n; /* idle while the pointer changes */
     v.clip = pcm, v.clip_n = n, v.clip_gain = gain < 0 ? 0 : gain;
     v.clip_i = 0;
 }
+void voice_clip(const int16_t *pcm, int n, float gain)
+{
+    if (voice_low_bat()) return;
+    voice_clip_play(pcm, n, gain);
+}
+void voice_clip_alert(const int16_t *pcm, int n, float gain) { voice_clip_play(pcm, n, gain); }
 void voice_set_volume(float vol) { v.volume = vol < 0 ? 0 : vol > 1 ? 1 : vol; }
 float voice_volume(void) { return v.volume; }
 bool voice_busy(void) { return v.pending >= 0 || v.i < v.cur.n || (v.clip && v.clip_i < v.clip_n); }

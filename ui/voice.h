@@ -27,7 +27,9 @@ enum {
 
 void voice_init(int sample_rate);
 void voice_say(int sound);       /* replaces whatever is playing */
-void voice_clip(const int16_t *pcm, int n, float gain); /* mixed under the voice; gain 1 is full scale */
+void voice_clip(const int16_t *pcm, int n, float gain); /* mixed under the voice; gain 1 is full scale. Silent under 20%. */
+void voice_clip_alert(const int16_t *pcm, int n, float gain); /* the charge chime: not silenced by a low cell */
+void voice_force_battery(int pct); /* tests: -2 asks the shell, else this percent */
 void voice_set_volume(float v);  /* 0 = mute .. 1 */
 float voice_volume(void);
 bool voice_busy(void);

@@ -18,12 +18,30 @@ import android.service.notification.StatusBarNotification
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import android.net.Uri
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navDeepLink
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import java.net.HttpURLConnection
@@ -61,10 +79,13 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private val tabs = listOf("home" to "Дом", "weather" to "Погода", "look" to "Вид", "games" to "Игры", "settings" to "Настройки")
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Root(hub: PipHub, activity: MainActivity) {
     var rev by remember { mutableIntStateOf(0) }
-    var dest by remember { androidx.compose.runtime.mutableStateOf(Dest.Home) }
+    val nav = rememberNavController()
     DisposableEffect(hub) {
         hub.heard = { rev++ }
         hub.phaseHeard = { rev++ }
@@ -73,38 +94,74 @@ private fun Root(hub: PipHub, activity: MainActivity) {
     rev.let { }
     val prefs = activity.getSharedPreferences("pip", android.content.Context.MODE_PRIVATE)
     val celsius = prefs.getBoolean("c", true)
-    if (hub.phase != Phase.Connected && dest == Dest.Home && !prefs.getBoolean("demo", false)) dest = Dest.Pair
-    when (dest) {
-        Dest.Pair -> PairScreen(hub.phase, { hub.start() }, { hub.useDemo(); dest = Dest.Home })
-        Dest.Home -> HomeScreen(hub.state, hub.phase, { hub.send(Protocol.op("find")) }, { hub.send(Protocol.op("pet")) }) { dest = it }
-        Dest.Weather -> WeatherScreen(hub.state, celsius, { prefs.edit().putBoolean("c", it).apply() }) { city ->
-            prefs.edit().putString("city", city).apply()
-            Thread {
-                try {
-                    val line = openMeteo(city, prefs.getBoolean("c", true)) ?: return@Thread
-                    hub.send(line)
-                } catch (_: Exception) { }
-            }.start()
+    val back by nav.currentBackStackEntryAsState()
+    val route = back?.destination?.route ?: "home"
+    val root = tabs.any { it.first == route }
+    if (hub.phase != Phase.Connected && route == "home" && !prefs.getBoolean("demo", false) && hub.phase != Phase.Searching) {
+        /* stay; the home screen still shows the link state and a way to the pairing log */
+    }
+    Scaffold(
+        containerColor = Bg,
+        topBar = {
+            if (!root) TopAppBar(title = { Text("Пип") }, navigationIcon = {
+                IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "назад") }
+            })
+        },
+        bottomBar = {
+            NavigationBar {
+                tabs.forEach { (id, label) ->
+                    NavigationBarItem(selected = route == id, onClick = {
+                        nav.navigate(id) {
+                            popUpTo("home") { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    }, icon = { Text(label.take(1)) }, label = { Text(label) })
+                }
+            }
+        },
+    ) { pad ->
+        NavHost(nav, startDestination = "home", modifier = Modifier.padding(pad)) {
+            composable("home", deepLinks = listOf(navDeepLink { uriPattern = "pip://home" })) {
+                if (hub.phase != Phase.Connected && !prefs.getBoolean("demo", false))
+                    PairScreen(hub.phase, hub.found, hub.log, { hub.start() }, { hub.connect(it) }, { hub.useDemo() })
+                else HomeScreen(hub.state, hub.phase, { hub.send(Protocol.op("find")) }, { hub.send(Protocol.op("pet")) }) {
+                    nav.navigate(if (it == Dest.About) "about" else it.name.lowercase())
+                }
+            }
+            composable("weather") {
+                WeatherScreen(hub.state, celsius, { prefs.edit().putBoolean("c", it).apply() }) { city ->
+                    prefs.edit().putString("city", city).apply()
+                    Thread { try { openMeteo(city, prefs.getBoolean("c", true))?.let { hub.send(it) } } catch (_: Exception) {} }.start()
+                }
+            }
+            composable("look") {
+                LookScreen(hub.state, { hub.send(Protocol.set(mapOf("theme" to it))) }, { hub.send(Protocol.set(mapOf("menu" to it))) },
+                    { hub.send(Protocol.set(mapOf("click" to if (it) 1 else 0))) })
+            }
+            composable("games") {
+                GamesScreen(hub.state, { hub.send(Protocol.op("open", mapOf("id" to it))) }) { hub.send(Protocol.op("open", mapOf("id" to "maze"))) }
+            }
+            composable("settings") {
+                SettingsScreen(hub.state,
+                    { hub.send(Protocol.set(mapOf("bright" to it))) },
+                    { hub.send(Protocol.set(mapOf("power" to it))) },
+                    { hub.send(Protocol.set(mapOf("vol" to it))) },
+                    { hub.send(Protocol.set(mapOf("eco" to if (it) 1 else 0))) },
+                    { hub.send(Protocol.set(mapOf("chime" to if (it) 1 else 0))) },
+                    { hub.send(Protocol.set(mapOf("privacy" to it))) },
+                    { hub.send(Protocol.op("link", mapOf("i" to "0", "url" to it))) },
+                    { hub.send(Protocol.op("reset")) },
+                    { nav.navigate("about") })
+            }
+            composable("about") { AboutScreen(hub.state) }
+            composable("pair") {
+                PairScreen(hub.phase, hub.found, hub.log, { hub.start() }, { hub.connect(it) }, { hub.useDemo(); nav.popBackStack() })
+            }
         }
-        Dest.Look -> LookScreen(hub.state,
-            { hub.send(Protocol.set(mapOf("theme" to it))) },
-            { hub.send(Protocol.set(mapOf("menu" to it))) },
-            { hub.send(Protocol.set(mapOf("click" to if (it) 1 else 0))) })
-        Dest.Games -> GamesScreen(hub.state, { hub.send(Protocol.op("open", mapOf("id" to it))) }) {
-            hub.send(Protocol.op("open", mapOf("id" to "maze")))
-        }
-        Dest.Settings -> SettingsScreen(hub.state,
-            { hub.send(Protocol.set(mapOf("bright" to it))) },
-            { hub.send(Protocol.set(mapOf("power" to it))) },
-            { hub.send(Protocol.set(mapOf("vol" to it))) },
-            { hub.send(Protocol.set(mapOf("eco" to if (it) 1 else 0))) },
-            { hub.send(Protocol.set(mapOf("chime" to if (it) 1 else 0))) },
-            { hub.send(Protocol.set(mapOf("privacy" to it))) },
-            { hub.send(Protocol.op("link", mapOf("i" to "0", "url" to it))) },
-            { hub.send(Protocol.op("reset")) })
-        Dest.About -> AboutScreen(hub.state)
     }
 }
+
 
 fun wmoToOwm(code: Int) = when (code) {
     0 -> 800
@@ -156,7 +213,7 @@ class PipService : Service() {
         val ch = "pip"
         val nm = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= 26) nm.createNotificationChannel(NotificationChannel(ch, "Пип", NotificationManager.IMPORTANCE_LOW))
-        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).setData(Uri.parse("pip://home")), PendingIntent.FLAG_IMMUTABLE)
         val n: Notification = NotificationCompat.Builder(this, ch).setContentTitle("Пип").setContentText("Держим связь").setSmallIcon(android.R.drawable.stat_sys_data_bluetooth).setContentIntent(open).build()
         try {
             if (Build.VERSION.SDK_INT >= 29) startForeground(7, n, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)

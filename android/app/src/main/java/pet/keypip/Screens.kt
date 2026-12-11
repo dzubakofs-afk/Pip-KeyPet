@@ -17,9 +17,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
@@ -98,6 +107,23 @@ fun PipFace(mood: String, modifier: Modifier = Modifier) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PipChrome(tab: String, showBack: Boolean, onBack: () -> Unit = {}, content: @Composable () -> Unit) {
+    val tabs = listOf("home" to "Дом", "weather" to "Погода", "look" to "Вид", "games" to "Игры", "settings" to "Настройки")
+    Scaffold(containerColor = Bg, topBar = {
+        if (showBack) TopAppBar(title = { Text("Пип") }, navigationIcon = {
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "назад") }
+        })
+    }, bottomBar = {
+        NavigationBar {
+            tabs.forEach { (id, label) ->
+                NavigationBarItem(selected = id == tab, onClick = {}, icon = { Text(label.take(1)) }, label = { Text(label) })
+            }
+        }
+    }) { pad -> Box(Modifier.padding(pad)) { content() } }
+}
+
 @Composable
 fun Screen(title: String, content: @Composable () -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
@@ -120,21 +146,28 @@ fun AccButton(text: String, onClick: () -> Unit) {
 }
 
 @Composable
-fun PairScreen(phase: Phase, onScan: () -> Unit, onDemo: () -> Unit) {
+fun PairScreen(phase: Phase, devices: List<Seen>, log: String, onScan: () -> Unit, onPick: (String) -> Unit, onDemo: () -> Unit) {
     Screen("связь") {
         val text = when (phase) {
             Phase.Off -> "Bluetooth выключен. Включите его и вернитесь."
             Phase.NeedPermission -> "Нужно разрешение на устройства рядом. Без него поиск не начнётся."
-            Phase.Searching -> "Ищем Пипа или Bangle.js…"
-            Phase.Connecting -> "Соединяемся и запоминаем брелок."
-            Phase.Connected -> "Пип на связи. Можно отойти: служба держит соединение."
-            Phase.Lost -> "Связь пропала. Ищем снова сами."
+            Phase.NeedLocation -> "На Android 11 и старше включите геолокацию: без неё поиск пустой."
+            Phase.Searching -> "Ищем имя Pip или Bangle.js в объявлении и в ответе сканера. Нажмите найденный брелок."
+            Phase.Connecting -> "Соединяемся."
+            Phase.Bonding -> "Подтвердите код верхней кнопкой на Пипе."
+            Phase.Connected -> "Пип на связи."
+            Phase.Lost -> "Связь пропала. Журнал ниже можно скопировать."
         }
         CardBox { Text(text, color = Ink) }
-        Spacer(Modifier.height(12.dp))
+        devices.forEach { d ->
+            Text("${d.name}  ${d.rssi}  ${d.address}", color = Ink, modifier = Modifier.fillMaxWidth().clickable { onPick(d.address) }.padding(vertical = 8.dp))
+        }
+        Spacer(Modifier.height(8.dp))
         AccButton("Искать снова", onScan)
         Spacer(Modifier.height(8.dp))
         OutlinedButton(onClick = onDemo, modifier = Modifier.fillMaxWidth()) { Text("Открыть без брелока") }
+        Spacer(Modifier.height(12.dp))
+        Text(if (log.isBlank()) "журнал пуст" else log, color = Dim, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
     }
 }
 
@@ -245,7 +278,7 @@ fun GamesScreen(s: PipState, onOpen: (String) -> Unit, onReset: () -> Unit) {
 @Composable
 fun SettingsScreen(s: PipState, onBright: (Int) -> Unit, onPower: (Int) -> Unit, onVol: (Int) -> Unit,
                    onEco: (Boolean) -> Unit, onChime: (Boolean) -> Unit, onPrivacy: (Int) -> Unit,
-                   onLink: (String) -> Unit, onReset: () -> Unit) {
+                   onLink: (String) -> Unit, onReset: () -> Unit, onAbout: () -> Unit = {}) {
     Screen("настройки") {
         var bright by remember { mutableFloatStateOf(s.bright.toFloat()) }
         var vol by remember { mutableFloatStateOf(s.vol.toFloat()) }
@@ -273,6 +306,8 @@ fun SettingsScreen(s: PipState, onBright: (Int) -> Unit, onPower: (Int) -> Unit,
         Text("Уведомления выбранных приложений шлёт служба доступа. Время и пояс ставятся при подключении.", color = Dim)
         Spacer(Modifier.height(8.dp))
         OutlinedButton(onClick = onReset, modifier = Modifier.fillMaxWidth()) { Text("Сбросить настройки экрана") }
+        Spacer(Modifier.height(8.dp))
+        AccButton("О Пипе") { onAbout() }
     }
 }
 

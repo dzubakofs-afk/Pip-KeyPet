@@ -24,7 +24,7 @@ void charge_plugged(bool charging, int64_t now_ms)
 {
     if (!c.seen) { c.seen = true, c.was = charging; return; } /* boot: already on the charger stays quiet */
     if (charging && !c.was && c.on && voice_volume() > 0 && now_ms - c.last >= 10000) {
-        voice_clip(charge_pcm, charge_pcm_n, 0.35f); /* about a third of Pip's own voice */
+        voice_clip_alert(charge_pcm, charge_pcm_n, 0.35f); /* quiet plug-in clip, even under 20% */
         c.last = now_ms;
     }
     c.was = charging;

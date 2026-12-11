@@ -7,6 +7,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProtocolTest {
+    @Test fun pipNames() {
+        org.junit.Assert.assertTrue(isPipName("Pip"))
+        org.junit.Assert.assertTrue(isPipName("Bangle.js"))
+        org.junit.Assert.assertTrue(isPipName("Bangle.js 1"))
+        org.junit.Assert.assertFalse(isPipName("Headphones"))
+        org.junit.Assert.assertFalse(isPipName(null))
+    }
+
     @Test fun gadgetbridgeIsNotP1() {
         assertTrue(Protocol.isGadgetbridge("\u0010GB({\"t\":\"notify\"})"))
         assertFalse(Protocol.isP1("\u0010GB({\"t\":\"notify\"})"))

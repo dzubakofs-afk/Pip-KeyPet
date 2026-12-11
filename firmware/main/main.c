@@ -35,6 +35,7 @@
 #include "mine.h"
 #include "weather.h"
 #include "crash.h"
+#include "pmureg.h"
 
 static const char *TAG = "keypet";
 
@@ -317,14 +318,13 @@ static bool pmu_init(i2c_master_bus_handle_t bus)
     if (i2c_master_bus_add_device(bus, &cfg, &pmu) != ESP_OK) return false;
     int g = pmu_get(AXP_GAUGE_CTRL), adc = pmu_get(AXP_ADC_CTRL), irq = pmu_get(AXP_IRQ_EN2);
     if (g < 0) return false;
-    pmu_set(AXP_GAUGE_CTRL, (uint8_t)(g | 0x08));
-    pmu_set(AXP_ADC_CTRL, (uint8_t)(adc | 0x01));
-    pmu_set(AXP_IRQ_EN2, (uint8_t)(irq | 0x08));
+    /* 0x18 bit 3 is the fuel gauge, bit 1 is the cell charger. Both stay enabled.
+       REG 0x16 (VBUS current limit) is left alone: bits 7..3 are read-only and bits 2..0
+       already reset to 100b = 1500 mA. Rewriting it in 1.3.12 did not help and is reverted. */
+    pmu_set(AXP_GAUGE_CTRL, (uint8_t)(g | 0x0A));
+    pmu_set(AXP_ADC_CTRL, (uint8_t)(adc | 0x01)); /* bit 0: battery voltage ADC, already the reset default */
+    pmu_set(AXP_IRQ_EN2, (uint8_t)(irq | 0x08));  /* 0x41 bit 3: short-press IRQ. 0x27 does not touch this. */
     pmu_set(AXP_IRQ_STATUS2, 0xFF); /* forget presses from before we started */
-    /* VBUS current limit, bits 2..0 of 0x16: 4 = 1500 mA. The chip often boots at 100 mA, and then the
-       panel plus the speaker at a low cell sags VSYS and the PMIC cuts every rail. */
-    int cur = pmu_get(0x16);
-    if (cur >= 0) pmu_set(0x16, (uint8_t)((cur & 0xF8) | 4));
     /* REG 0x27 (datasheet §6.13.2.24): bits 3..2 are OFFLEVEL, how long PWRON must be held
        to cut the rails. 00 = 4 s, 01 = 6 s, 10 = 8 s, 11 = 10 s. The chip's own reset is 6 s;
        1.3.12 wrote 11 and a normal hold never reached it. Bits 1..0 are ONLEVEL (the press
@@ -343,7 +343,7 @@ static void pmu_battery(void)
     int s1 = pmu_get(AXP_STATUS1), s2 = pmu_get(AXP_STATUS2), pct = pmu_get(AXP_BAT_PERCENT);
     int vh = pmu_get(AXP_VBAT_H), vl = pmu_get(AXP_VBAT_H + 1);
     if (s1 < 0) return;
-    bool present = s1 & 0x08, charging = s2 >= 0 && ((s2 >> 5) & 0x03) == 0x01;
+    bool present = s1 & 0x08, charging = s2 >= 0 && axp_charging(s2);
     bat.pct = present && pct >= 0 && pct <= 100 ? pct : -1, bat.charging = charging, bat.usb = s1 & 0x20;
     bat.mv = present && vh >= 0 && vl >= 0 ? (vh & 0x3F) << 8 | vl : 0;
     shell_battery(bat.pct, charging);
@@ -444,8 +444,6 @@ static void pm_lit(bool lit)
 /* Side keys are read here, but opening a screen is deep LVGL. That used to run on this task's 4 KB
    stack and overflowed on Часы (sixty lines), Пип (eighty meter cells) and QR, worst from the honeycomb
    because the tap path was already inside the menu timer. The LVGL task applies them. */
-static volatile int pend_down = -1, pend_up = -1;
-
 static void sensors_task(void *arg)
 {
     bool imu = qmi_init(bsp_i2c_get_handle());
@@ -458,15 +456,13 @@ static void sensors_task(void *arg)
     gpio_config_t io = {.pin_bit_mask = 1ULL << BOOT_GPIO, .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE};
     gpio_config(&io);
     int64_t last = esp_timer_get_time(), last_log = last, last_save = last;
-    int boot_prev = 1;
     float mic_peak = 0;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(20));
         int64_t now = esp_timer_get_time();
         float dt = (now - last) / 1e6f, a[3], g[3];
         last = now;
-        int boot = gpio_get_level(BOOT_GPIO);
-        bool have_a = imu && qmi_read(a, g), pwr = power && pmu_pwr_pressed();
+        bool have_a = imu && qmi_read(a, g);
 
         ui_lock();
         static bool real_time;
@@ -488,11 +484,8 @@ static void sensors_task(void *arg)
             if (p && pet_n && pet_n <= sizeof pet_blob) memcpy(pet_blob, p, pet_n), save_pet = true, last_save = now;
         }
         if (theme_index() != theme_saved) save_theme = theme_index();
-        /* the bottom key is GPIO 0; the top one reaches us as the AXP2101's short-press interrupt
-           (a long press of 6 s is the PMU's own power off) */
-        if (boot_prev && !boot) pend_down = PIP_BTN_BOOT;
-        if (!boot_prev && boot) pend_up = PIP_BTN_BOOT; /* let go: the remote scrolls while it is held */
-        if (pwr) pend_down = PIP_BTN_PWR;
+        /* buttons are read in the LVGL task: this loop used to sample them, then block on the UI
+           lock, and a tap that happened while it was blocked never reached the screen */
         if (power && now - last_bat > 2000000) last_bat = now, pmu_battery();
         pip_info_t in;
         pip_get_info(&in);
@@ -506,7 +499,8 @@ static void sensors_task(void *arg)
             snprintf(mood_copy, sizeof mood_copy, "%s", in.mood ? in.mood : "");
             snprintf(react_copy, sizeof react_copy, "%s", in.reaction ? in.reaction : "");
             ui_unlock();
-            piplink_sample(mood_copy, react_copy, batp, chg);
+            /* the companion snapshot only: NimBLE is not called from this task */
+            piplink_note(mood_copy, react_copy, batp, chg);
         }
         if (save_pet) { /* NVS stalls; it must not sit inside the UI lock or every frame waits */
             nvs_handle_t h;
@@ -522,7 +516,6 @@ static void sensors_task(void *arg)
                 nvs_close(h);
             }
         }
-        boot_prev = boot;
         if (quiet != ble_off) ble_off = quiet, ble_quiet(quiet);
         if (lit_held != (panel_want > 0)) lit_held = panel_want > 0, pm_lit(lit_held);
         lit += panel_want > 0, ticks++;
@@ -779,13 +772,29 @@ static void lvgl_task(void *arg)
 {
     (void)arg;
     esp_task_wdt_add(NULL); /* idle tasks are already watched; this task is what freezes the glass */
+    gpio_config_t key = {.pin_bit_mask = 1ULL << BOOT_GPIO, .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE};
+    gpio_config(&key);
     for (;;) {
         esp_task_wdt_reset();
-        ui_lock();
-        if (pend_down >= 0) { int id = pend_down; pend_down = -1; shell_button(id); }
-        if (pend_up >= 0) { int id = pend_up; pend_up = -1; shell_button_up(id); }
+        /* short press, read in this task so a tap cannot be cleared and then lost.
+           Top: PMU 0x49 bit 3 (short press). A 6 s hold still cuts the rails in the chip.
+           Bottom: GPIO 0. */
+        {
+            static int boot_was = 1;
+            static int64_t pmu_at;
+            int boot = gpio_get_level(BOOT_GPIO);
+            int64_t now = esp_timer_get_time();
+            int pwr = 0;
+            if (now - pmu_at > 20000) pmu_at = now, pwr = pmu_pwr_pressed();
+            ui_lock();
+            if (boot_was && !boot) shell_button(PIP_BTN_BOOT);
+            if (!boot_was && boot) shell_button_up(PIP_BTN_BOOT);
+            if (pwr) shell_button(PIP_BTN_PWR);
+            boot_was = boot;
+        }
         uint32_t wait = lv_timer_handler();
         ui_unlock();
+        piplink_flush();
         /* Pip's tick asks every 4 ms; dark, nothing is drawn, so 20 times a second lets the chip sleep between */
         uint32_t cap = panel_lit ? 10 : 50;
         if (!panel_lit) wait = cap;

@@ -1746,8 +1746,8 @@ void shell_home(void)
     go(sh.pip_scr, LV_SCREEN_LOAD_ANIM_MOVE_BOTTOM, 250, app); /* an app screen is deleted after */
 }
 
-/* Top (PWR): Pip -> menu -> the app in the middle; apps may use it. Bottom (BOOT): "meet" on Pip,
-   back to Pip from the menu, back to the menu from an app unless the app uses it. */
+/* Top (PWR): Pip -> menu -> the focused item; on the passkey it confirms. Bottom (BOOT):
+   back out of an app to the menu, and out of the menu to Pip. A press that wakes a dark screen does nothing else. */
 void shell_button(int id)
 {
     bool dark = !pip_display_on();

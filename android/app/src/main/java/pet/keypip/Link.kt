@@ -11,16 +11,29 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.location.LocationManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import java.util.ArrayDeque
 import java.util.UUID
 
-enum class Phase { Off, NeedPermission, Searching, Connecting, Connected, Lost }
+enum class Phase { Off, NeedPermission, NeedLocation, Searching, Connecting, Bonding, Connected, Lost }
+
+data class Seen(val name: String, val address: String, val rssi: Int)
 
 interface PipLink {
     val phase: Phase
     val state: PipState
+    val found: List<Seen>
+    val log: String
     fun start()
+    fun connect(address: String)
     fun send(line: String)
     fun useDemo()
     fun forget()
@@ -31,18 +44,51 @@ private val RX = UUID.fromString("6e400002-b5a3-f393-e0a9-e50e24dcca9e")
 private val TX = UUID.fromString("6e400003-b5a3-f393-e0a9-e50e24dcca9e")
 private val CCC = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
+fun isPipName(name: String?): Boolean {
+    if (name.isNullOrBlank()) return false
+    val n = name.trim()
+    return n == "Pip" || n.startsWith("Pip") || n.startsWith("Bangle.js")
+}
+
 class PipHub(private val app: Context) : PipLink {
     override var phase: Phase = Phase.Searching
         private set
     override var state: PipState = PipState()
         private set
+    override var found: List<Seen> = emptyList()
+        private set
+    override var log: String = ""
+        private set
     var heard: (PipState) -> Unit = {}
     var phaseHeard: (Phase) -> Unit = {}
     private val prefs = app.getSharedPreferences("pip", Context.MODE_PRIVATE)
+    private val lines = ArrayDeque<String>()
     private var demo: FakePip? = null
     private var gatt: BluetoothGatt? = null
     private var rx: BluetoothGattCharacteristic? = null
+    private var mtu = 23
+    private var retries = 0
+    private var ready = false
+    private var writing = false
+    private val out = ArrayDeque<ByteArray>()
     private val buf = StringBuilder()
+    private val seen = LinkedHashMap<String, Seen>()
+    private var scanCb: ScanCallback? = null
+    private var bondReg = false
+
+    private val bondRx = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            if (i.action != BluetoothDevice.ACTION_BOND_STATE_CHANGED) return
+            val d = if (Build.VERSION.SDK_INT >= 33) i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+            else @Suppress("DEPRECATION") i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+            val st = i.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_NONE)
+            note("bond ${d?.address} -> $st")
+            if (st == BluetoothDevice.BOND_BONDING) setPhase(Phase.Bonding)
+            if (st == BluetoothDevice.BOND_BONDED) {
+                try { gatt?.discoverServices() } catch (e: SecurityException) { note("discover ${e.message}") }
+            }
+        }
+    }
 
     override fun useDemo() {
         closeGatt()
@@ -61,12 +107,30 @@ class PipHub(private val app: Context) : PipLink {
 
     override fun start() {
         if (prefs.getBoolean("demo", false)) { useDemo(); return }
+        ensureBond()
         val mgr = app.getSystemService(BluetoothManager::class.java)
         val adapter = mgr?.adapter
-        if (adapter == null || !adapter.isEnabled) { setPhase(Phase.Off); return }
-        if (!canScan()) { setPhase(Phase.NeedPermission); return }
-        val mac = prefs.getString("mac", null)
-        if (mac != null) connect(adapter.getRemoteDevice(mac)) else scan(adapter)
+        if (adapter == null || !adapter.isEnabled) { setPhase(Phase.Off); note("bluetooth выключен"); return }
+        if (!canUse()) { setPhase(Phase.NeedPermission); note("нет разрешения bluetooth"); return }
+        if (Build.VERSION.SDK_INT < 31 && !locationOn()) {
+            setPhase(Phase.NeedLocation); note("на этой версии Android поиск требует включённую геолокацию"); return
+        }
+        val known = knownDevices(mgr, adapter)
+        if (known.isNotEmpty()) {
+            note("уже известен ${known.first().address}, соединяюсь без поиска")
+            connect(known.first().address)
+            return
+        }
+        scan(adapter)
+    }
+
+    override fun connect(address: String) {
+        val adapter = app.getSystemService(BluetoothManager::class.java)?.adapter ?: return
+        stopScan(adapter)
+        prefs.edit().putString("mac", address).putBoolean("demo", false).apply()
+        demo = null
+        retries = 0
+        openGatt(adapter.getRemoteDevice(address), false)
     }
 
     override fun send(line: String) {
@@ -75,74 +139,162 @@ class PipHub(private val app: Context) : PipLink {
             fake.feed(ensureNl(line).trim()).forEach { ingest(it) }
             return
         }
-        val ch = rx ?: return
-        val g = gatt ?: run { setPhase(Phase.Lost); return }
-        val bytes = ensureNl(line).toByteArray()
-        val mtu = 20
-        var at = 0
-        try {
-            while (at < bytes.size) {
-                val n = minOf(mtu, bytes.size - at)
-                ch.writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-                ch.value = bytes.copyOfRange(at, at + n)
-                val ok = g.writeCharacteristic(ch)
-                if (!ok) { setPhase(Phase.Lost); return }
-                at += n
-            }
-        } catch (_: SecurityException) { setPhase(Phase.NeedPermission) }
+        if (!ready) { lines.add(ensureNl(line)); return }
+        enqueue(ensureNl(line))
     }
 
     @SuppressLint("MissingPermission")
     private fun scan(adapter: BluetoothAdapter) {
         setPhase(Phase.Searching)
-        val scanner = adapter.bluetoothLeScanner ?: run { setPhase(Phase.Off); return }
-        scanner.startScan(object : ScanCallback() {
+        stopScan(adapter)
+        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+        val cb = object : ScanCallback() {
             override fun onScanResult(type: Int, result: ScanResult) {
-                val name = result.device.name ?: return
-                if (name != "Pip" && name != "Bangle.js") return
-                scanner.stopScan(this)
-                prefs.edit().putString("mac", result.device.address).apply()
-                connect(result.device)
+                val rec = result.scanRecord?.deviceName
+                val dev = result.device.name
+                val name = rec ?: dev
+                note("scan ${result.device.address} rssi=${result.rssi} name=${name ?: "—"} rec=${rec ?: "—"}")
+                if (!isPipName(name)) return
+                val row = Seen(name!!, result.device.address, result.rssi)
+                seen[row.address] = row
+                found = seen.values.toList()
+                phaseHeard(phase)
             }
-            override fun onScanFailed(errorCode: Int) { setPhase(Phase.Lost) }
-        })
+            override fun onScanFailed(errorCode: Int) { note("scan failed $errorCode"); setPhase(Phase.Lost) }
+        }
+        scanCb = cb
+        try { adapter.bluetoothLeScanner?.startScan(null, settings, cb) ?: run { setPhase(Phase.Off); return } }
+        catch (e: SecurityException) { note("scan ${e.message}"); setPhase(Phase.NeedPermission) }
     }
 
     @SuppressLint("MissingPermission")
-    private fun connect(device: BluetoothDevice) {
+    private fun knownDevices(mgr: BluetoothManager, adapter: BluetoothAdapter): List<BluetoothDevice> {
+        val out = LinkedHashMap<String, BluetoothDevice>()
+        try {
+            adapter.bondedDevices?.forEach { if (isPipName(it.name)) out[it.address] = it }
+            mgr.getConnectedDevices(BluetoothProfile.GATT)?.forEach { if (isPipName(it.name)) out[it.address] = it }
+        } catch (e: SecurityException) { note("bonded ${e.message}") }
+        val mac = prefs.getString("mac", null)
+        if (mac != null && out.isEmpty()) return listOf(adapter.getRemoteDevice(mac))
+        return out.values.toList()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openGatt(device: BluetoothDevice, auto: Boolean) {
+        closeGatt()
         setPhase(Phase.Connecting)
-        gatt = device.connectGatt(app, true, object : BluetoothGattCallback() {
-            override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
-                if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) g.discoverServices()
-                else { setPhase(Phase.Lost); g.close() }
+        note("connectGatt ${device.address} auto=$auto bond=${device.bondState}")
+        if (device.bondState == BluetoothDevice.BOND_BONDING) setPhase(Phase.Bonding)
+        try {
+            gatt = device.connectGatt(app, auto, cb, BluetoothDevice.TRANSPORT_LE)
+        } catch (e: SecurityException) { note("connect ${e.message}"); setPhase(Phase.NeedPermission) }
+    }
+
+    private val cb = object : BluetoothGattCallback() {
+        @SuppressLint("MissingPermission")
+        override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+            note("gatt state=$newState status=$status")
+            if (status == 133 && retries < 3) {
+                retries++
+                note("133, повтор $retries")
+                g.close()
+                gatt = null
+                Handler(Looper.getMainLooper()).post { openGatt(g.device, false) }
+                return
             }
-            override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
-                val svc = g.getService(NUS) ?: run { setPhase(Phase.Lost); return }
-                rx = svc.getCharacteristic(RX)
-                val tx = svc.getCharacteristic(TX) ?: run { setPhase(Phase.Lost); return }
-                g.setCharacteristicNotification(tx, true)
-                val d = tx.getDescriptor(CCC)
-                d?.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                if (d != null) g.writeDescriptor(d)
-                setPhase(Phase.Connected)
-                send("P1 {\"op\":\"get_state\"}")
+            if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                ready = false
+                g.requestMtu(247)
+            } else {
+                ready = false
+                rx = null
+                setPhase(Phase.Lost)
+                g.close()
             }
-            override fun onCharacteristicChanged(g: BluetoothGatt, ch: BluetoothGattCharacteristic) {
-                val text = ch.value?.toString(Charsets.UTF_8) ?: return
-                buf.append(text)
-                while (true) {
-                    val nl = buf.indexOf("\n")
-                    if (nl < 0) break
-                    val line = buf.substring(0, nl).trim()
-                    buf.delete(0, nl + 1)
-                    if (line.isNotEmpty()) ingest(line)
-                }
-            }
-        }, BluetoothDevice.TRANSPORT_LE)
+        }
+        @SuppressLint("MissingPermission")
+        override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
+            note("mtu $mtu status=$status")
+            this@PipHub.mtu = if (status == BluetoothGatt.GATT_SUCCESS && mtu > 23) mtu else 23
+            g.discoverServices()
+        }
+        @SuppressLint("MissingPermission")
+        override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+            note("services status=$status")
+            val svc = g.getService(NUS)
+            if (svc == null) { note("нет NUS"); setPhase(Phase.Lost); return }
+            rx = svc.getCharacteristic(RX)
+            val tx = svc.getCharacteristic(TX)
+            if (rx == null || tx == null) { note("нет RX/TX"); setPhase(Phase.Lost); return }
+            g.setCharacteristicNotification(tx, true)
+            val d = tx.getDescriptor(CCC)
+            if (d == null) { note("нет CCCD"); setPhase(Phase.Lost); return }
+            d.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            val ok = try { g.writeDescriptor(d) } catch (e: SecurityException) { note("cccd ${e.message}"); false }
+            if (!ok) { note("CCCD не записан"); setPhase(Phase.Lost) }
+        }
+        override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) {
+            note("cccd write $status")
+            if (status != BluetoothGatt.GATT_SUCCESS) { setPhase(Phase.Lost); return }
+            ready = true
+            setPhase(Phase.Connected)
+            enqueue("P1 {\"op\":\"get_state\"}\n")
+            while (lines.isNotEmpty()) enqueue(lines.removeFirst())
+        }
+        override fun onCharacteristicWrite(g: BluetoothGatt, ch: BluetoothGattCharacteristic, status: Int) {
+            writing = false
+            if (status != BluetoothGatt.GATT_SUCCESS) note("write $status")
+            pump()
+        }
+        override fun onCharacteristicChanged(g: BluetoothGatt, ch: BluetoothGattCharacteristic, value: ByteArray) { take(value) }
+        @Deprecated("API 33")
+        override fun onCharacteristicChanged(g: BluetoothGatt, ch: BluetoothGattCharacteristic) {
+            @Suppress("DEPRECATION") val v = ch.value ?: return
+            take(v)
+        }
+    }
+
+    private fun take(value: ByteArray) {
+        buf.append(value.toString(Charsets.UTF_8))
+        while (true) {
+            val nl = buf.indexOf("\n")
+            if (nl < 0) break
+            val line = buf.substring(0, nl).trim()
+            buf.delete(0, nl + 1)
+            if (line.isNotEmpty()) ingest(line)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun enqueue(text: String) {
+        val g = gatt ?: return
+        val ch = rx ?: return
+        val payload = text.toByteArray()
+        val chunk = (mtu - 3).coerceAtLeast(20)
+        var at = 0
+        while (at < payload.size) {
+            val n = minOf(chunk, payload.size - at)
+            out.add(payload.copyOfRange(at, at + n))
+            at += n
+        }
+        ch.writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+        pump()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun pump() {
+        if (writing) return
+        val g = gatt ?: return
+        val ch = rx ?: return
+        val next = out.pollFirst() ?: return
+        writing = true
+        ch.value = next
+        val ok = try { g.writeCharacteristic(ch) } catch (e: SecurityException) { note("write ${e.message}"); false }
+        if (!ok) { writing = false; setPhase(Phase.Lost) }
     }
 
     private fun ingest(line: String) {
-        if (!line.contains("\"t\":\"state\"") && !line.contains("\"t\": \"state\"")) {
+        if (!line.contains("\"t\":\"state\"")) {
             if (line.contains("\"kind\":\"mood\"")) {
                 val m = Protocol.strField(line, "mood")
                 if (m != null) state = state.copy(mood = m)
@@ -158,15 +310,46 @@ class PipHub(private val app: Context) : PipLink {
 
     private fun setPhase(p: Phase) { phase = p; phaseHeard(p) }
 
-    @SuppressLint("MissingPermission")
-    private fun closeGatt() { gatt?.close(); gatt = null; rx = null }
+    private fun note(s: String) {
+        log = (log + "\n" + s).lines().takeLast(24).joinToString("\n")
+        phaseHeard(phase)
+    }
 
-    private fun canScan(): Boolean {
-        if (Build.VERSION.SDK_INT < 31) return true
+    @SuppressLint("MissingPermission")
+    private fun stopScan(adapter: BluetoothAdapter) {
+        val cb = scanCb ?: return
+        try { adapter.bluetoothLeScanner?.stopScan(cb) } catch (_: Exception) {}
+        scanCb = null
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun closeGatt() { try { gatt?.close() } catch (_: Exception) {}; gatt = null; rx = null; ready = false; writing = false; out.clear() }
+
+    private fun canUse(): Boolean {
+        if (Build.VERSION.SDK_INT < 31) {
+            val fine = app.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+            return fine == android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
         val scan = app.checkSelfPermission(android.Manifest.permission.BLUETOOTH_SCAN)
         val conn = app.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)
         return scan == android.content.pm.PackageManager.PERMISSION_GRANTED &&
             conn == android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun locationOn(): Boolean {
+        val lm = app.getSystemService(LocationManager::class.java) ?: return true
+        return try {
+            if (Build.VERSION.SDK_INT >= 28) lm.isLocationEnabled
+            else lm.isProviderEnabled(LocationManager.GPS_PROVIDER) || lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+        } catch (_: Exception) { true }
+    }
+
+    private fun ensureBond() {
+        if (bondReg) return
+        bondReg = true
+        val f = IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
+        if (Build.VERSION.SDK_INT >= 33) app.registerReceiver(bondRx, f, Context.RECEIVER_NOT_EXPORTED)
+        else app.registerReceiver(bondRx, f)
     }
 
     private fun ensureNl(s: String) = if (s.endsWith("\n")) s else "$s\n"

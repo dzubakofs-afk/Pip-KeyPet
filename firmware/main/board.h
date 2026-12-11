@@ -16,7 +16,8 @@ void settings_save(void);       /* power, features, brightness, privacy, phone o
 void settings_factory(void);     /* screen and sound settings back to the defaults; the pet and the bonds stay */
 void ble_nus_send(const char *s); /* Nordic UART line to the companion (or Gadgetbridge) */
 void piplink_line(const char *line); /* a "P1 {json}" command from that link */
-void piplink_sample(const char *mood, const char *react, int bat, int charging);
+void piplink_note(const char *mood, const char *react, int bat, int charging); /* snapshot only */
+void piplink_flush(void); /* send a change, from the UI task, not from the sensor task */
 void settings_bright(int pct);  /* the panel's full brightness, 10..100 */
 int settings_brightness(void);
 void debug_line(char *line);              /* a command line from the BLE debug link (queued for the debug task) */

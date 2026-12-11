@@ -164,8 +164,23 @@ _, st = run("0.2:L2 0.4:C1 0.7:B", 1.2)
 ok &= check("call declined -> he shakes his head (no)", st["reaction"] == "declined" and st["mood"] == "no", st)
 _, st = run("0.2:L2 0.4:C1 0.8:C0", 1.4)
 ok &= check("missed call -> puzzled", st["reaction"] == "missed" and st["mood"] == "puzzled", st)
+_, st = run("0.2:L1", 0.8)
+ok &= check("passkey is on screen", st.get("screen") == "pair", st)
 _, st = run("0.2:L1 0.5:P", 1.0)
-ok &= check("phone paired -> yes", st["reaction"] == "paired" and st["mood"] == "yes", st)
+ok &= check("top confirms the passkey", st["reaction"] == "paired" and st["mood"] == "yes" and st.get("screen") != "pair", st)
+_, st = run("0.2:L1 0.5:B", 1.0)
+ok &= check("bottom cancels the passkey", st.get("screen") != "pair" and st.get("reaction") != "paired", st)
+SCREENS = ["clock", "care", "qr", "noise", "timer", "stopwatch", "torch", "games", "style", "notify",
+           "music", "camera", "bt", "remote", "weather", "study", "ball", "xo", "eight", "coin", "dice", "maze", "snake", "mine"]
+_, st = run("0.25:P", 0.8)
+ok &= check("top on Pip opens the menu", st.get("screen") == "menu", st)
+_, st = run("0.25:P 0.7:B", 1.3)
+ok &= check("bottom on the menu returns to Pip", st.get("screen") == "pip", st)
+for app in SCREENS:
+    _, st = run(f"0.04:o{app} 0.3:P", 0.7)
+    ok &= check(f"top on {app} is handled", bool(st.get("screen")) and st.get("screen") != "?", st)
+    _, st = run(f"0.04:o{app} 0.3:B", 0.7)
+    ok &= check(f"bottom leaves {app}", st.get("screen") in ("menu", "pip"), st)
 _, st = run("0.2:T6 0.6:d233,233 0.65:u", 1.2)
 ok &= check("back after 6 h, loved enough -> glad (love, then happy for a while)",
             st["reaction"] == "glad" and st["mood"] == "love" and st["base"] == "happy", st)
@@ -275,7 +290,8 @@ for name, note in (("snake_test", "snake grows, ignores a U-turn, dies on a wall
                    ("weather_test", "Gadgetbridge weather parses Kelvin and \\uXXXX"),
                    ("gbjson_test", "\\uXXXX, surrogate emoji, study tag"),
                    ("ring_test", "edge ring snaps the nearest icon to the top"),
-                   ("pipproto_test", "P1 companion protocol leaves GB() alone and round-trips state")):
+                   ("pipproto_test", "P1 companion protocol leaves GB() alone and round-trips state"),
+                   ("pmu_test", "6 s power-off bits and charge-status bits")):
     r = subprocess.run([os.path.join(os.path.dirname(sim), name)], capture_output=True, text=True)
     ok &= check(note + f" ({name})", r.returncode == 0, (r.stderr or r.stdout).strip())
 _, st = run("0.2:w1", 1.2)
@@ -340,6 +356,7 @@ def wav_peak(events):
     a.frombytes(w.readframes(w.getnframes()))
     return max(abs(s) for s in a) if a else 0
 ok &= check("plug-in plays one clip", wav_peak("0.2:J40 0.5:J40+") > 800, "quiet")
+ok &= check("plug-in at 12% still plays the clip", wav_peak("0.05:J12 0.2:J12 0.5:J12+") > 800, "quiet low")
 ok &= check("chime off: plug-in is silent, including the old nom", wav_peak("0.05:c0 0.2:J40 0.5:J40+") < 200, "spoke")
 def blob(img):  # the ball: the only white thick enough for a 9x9 square (walls are 4-5 px)
     w = lambda x, y: img.getpixel((x, y)) > 200

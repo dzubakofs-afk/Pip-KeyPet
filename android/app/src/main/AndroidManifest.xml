@@ -16,11 +16,17 @@
         android:allowBackup="false"
         android:icon="@drawable/ic_pip"
         android:label="Пип"
+        android:enableOnBackInvokedCallback="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:scheme="pip" android:host="home"/>
             </intent-filter>
         </activity>
         <service android:name=".PipService" android:exported="false" android:foregroundServiceType="connectedDevice"/>

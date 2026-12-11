@@ -127,22 +127,30 @@ void piplink_line(const char *line)
     send_state(&d);
 }
 
-void piplink_sample(const char *mood, const char *react, int bat, int chg)
+static char note_mood[24], sent_mood[24];
+static int note_bat = -2, note_chg, sent_bat = -2, sent_chg = -1;
+
+void piplink_note(const char *mood, const char *react, int bat, int chg)
 {
-    static char was_mood[24];
-    static int was_bat = -2, was_chg = -1;
-    char buf[160];
     (void)react;
     if (!mood) mood = "";
-    if (strcmp(mood, was_mood)) {
-        snprintf(was_mood, sizeof was_mood, "%s", mood);
-        snprintf(buf, sizeof buf, "{\"v\":1,\"t\":\"event\",\"kind\":\"mood\",\"mood\":\"%s\"}\n", was_mood);
+    snprintf(note_mood, sizeof note_mood, "%s", mood);
+    note_bat = bat;
+    note_chg = chg;
+}
+
+void piplink_flush(void)
+{
+    char buf[160];
+    if (strcmp(note_mood, sent_mood)) {
+        snprintf(sent_mood, sizeof sent_mood, "%s", note_mood);
+        snprintf(buf, sizeof buf, "{\"v\":1,\"t\":\"event\",\"kind\":\"mood\",\"mood\":\"%s\"}\n", sent_mood);
         ble_nus_send(buf);
     }
-    if (bat != was_bat || chg != was_chg) {
-        was_bat = bat;
-        was_chg = chg;
-        snprintf(buf, sizeof buf, "{\"v\":1,\"t\":\"event\",\"kind\":\"bat\",\"bat\":%d,\"chg\":%d}\n", bat, chg);
+    if (note_bat != sent_bat || note_chg != sent_chg) {
+        sent_bat = note_bat;
+        sent_chg = note_chg;
+        snprintf(buf, sizeof buf, "{\"v\":1,\"t\":\"event\",\"kind\":\"bat\",\"bat\":%d,\"chg\":%d}\n", sent_bat, sent_chg);
         ble_nus_send(buf);
     }
 }

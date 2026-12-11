@@ -43,6 +43,14 @@ int main(void)
     if (quiet > 200) { fprintf(stderr, "muted %d\n", quiet); return 1; }
     /* 35% of full scale at volume 0.8 is well under a full-scale voice */
     if (play > 12000) { fprintf(stderr, "too loud %d\n", play); return 1; }
+    while (voice_busy()) { int16_t b[400]; voice_render(b, 400); }
+    voice_set_volume(0.8f);
+    voice_force_battery(12); /* a low cell, on the charger: the clip still plays, the voice does not */
+    voice_say(VOICE_HAPPY);
+    if (voice_busy()) { fprintf(stderr, "voice under 20%%\n"); return 1; }
+    charge_plugged(false, 60000);
+    charge_plugged(true, 61000);
+    if (peak() < 800) { fprintf(stderr, "low cell plug silent\n"); return 1; }
     puts("charge_test ok");
     return 0;
 }
