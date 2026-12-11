@@ -305,9 +305,14 @@ static bool pmu_init(i2c_master_bus_handle_t bus)
        panel plus the speaker at a low cell sags VSYS and the PMIC cuts every rail. */
     int cur = pmu_get(0x16);
     if (cur >= 0) pmu_set(0x16, (uint8_t)((cur & 0xF8) | 4));
-    /* long-press power-off, bits 3..2 of 0x27: 3 = 10 s. A slow tap must not be the factory 4 s cutoff. */
+    /* REG 0x27 (datasheet §6.13.2.24): bits 3..2 are OFFLEVEL, how long PWRON must be held
+       to cut the rails. 00 = 4 s, 01 = 6 s, 10 = 8 s, 11 = 10 s. The chip's own reset is 6 s;
+       1.3.12 wrote 11 and a normal hold never reached it. Bits 1..0 are ONLEVEL (the press
+       that turns the chip on: 128 ms .. 2 s) and bits 5..4 are IRQLEVEL (1 .. 2.5 s). The
+       mask keeps both. Whether this hold is allowed to power off at all is REG 0x22 bit 1,
+       which is not written here, and 0x10 bit 0 (software shutdown) is never written. */
     int keyt = pmu_get(0x27);
-    if (keyt >= 0) pmu_set(0x27, (uint8_t)((keyt & 0xF3) | (3 << 2)));
+    if (keyt >= 0) pmu_set(0x27, (uint8_t)((keyt & 0xF3) | (1 << 2)));
     return true;
 }
 
@@ -464,7 +469,7 @@ static void sensors_task(void *arg)
         }
         if (theme_index() != theme_saved) save_theme = theme_index();
         /* the bottom key is GPIO 0; the top one reaches us as the AXP2101's short-press interrupt
-           (a long press of 10 s is the PMU's own power off) */
+           (a long press of 6 s is the PMU's own power off) */
         if (boot_prev && !boot) pend_down = PIP_BTN_BOOT;
         if (!boot_prev && boot) pend_up = PIP_BTN_BOOT; /* let go: the remote scrolls while it is held */
         if (pwr) pend_down = PIP_BTN_PWR;
