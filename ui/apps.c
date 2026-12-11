@@ -635,17 +635,59 @@ static void qr_open(lv_obj_t *scr)
 
 /* ================= Pip: needs, feed and play; the meters follow the theme ================= */
 
-typedef struct { lv_obj_t *cells[16], *bar, *val; int n; uint32_t color; } meter_t;
+/* One canvas, not a widget per segment. Приборка used 16 boxes × 5 meters = 80 objects.
+   Opening that from the honeycomb (discs already resident) exhausted internal RAM and the
+   malloc assert rebooted. The list had already freed those discs, so the same screen lived. */
+#define METER_W 160
+#define METER_H 20
+typedef struct {
+    lv_obj_t *canvas, *bar, *val;
+    lv_draw_buf_t *buf;
+    int n, dots;
+    uint32_t color;
+} meter_t;
+static lv_draw_buf_t *meter_buf[5]; /* kept: the care screen's fade still paints the canvas after close */
 
-static void meter_make(meter_t *m, lv_obj_t *scr, int x, int y, uint32_t color)
+static void meter_paint(meter_t *m, float v)
+{
+    lv_layer_t layer;
+    lv_draw_rect_dsc_t d;
+    int filled, i;
+    uint32_t on;
+    if (!m->canvas || !m->buf) return;
+    filled = (int)lroundf(v * m->n);
+    if (filled < 0) filled = 0;
+    if (filled > m->n) filled = m->n;
+    on = v < 0.25f ? (th == &themes[TH_APPLE] ? 0xFF4245 : th->accent) : m->color;
+    lv_canvas_fill_bg(m->canvas, lv_color_hex(th->bg), LV_OPA_COVER);
+    lv_canvas_init_layer(m->canvas, &layer);
+    lv_draw_rect_dsc_init(&d);
+    d.bg_opa = LV_OPA_COVER;
+    d.radius = m->dots ? LV_RADIUS_CIRCLE : 1;
+    for (i = 0; i < m->n; i++) {
+        lv_area_t a;
+        d.bg_color = lv_color_hex(i < filled ? on : th->faint);
+        if (m->dots) a = (lv_area_t){i * 16, 4, i * 16 + 10, 14};
+        else a = (lv_area_t){i * 10, 1, i * 10 + 6, 18};
+        lv_draw_rect(&layer, &d, &a);
+    }
+    lv_canvas_finish_layer(m->canvas, &layer);
+}
+
+static void meter_make(meter_t *m, lv_obj_t *scr, int x, int y, uint32_t color, int slot)
 {
     memset(m, 0, sizeof *m);
     m->color = color;
     if (th->meter == METER_DOTS || th->meter == METER_SEGMENTS) {
-        bool dots = th->meter == METER_DOTS;
-        m->n = dots ? 10 : 16;
-        for (int i = 0; i < m->n; i++)
-            m->cells[i] = dots ? th_box(scr, x + i * 16, y + 4, 11, 11, LV_RADIUS_CIRCLE, th->faint) : th_box(scr, x + i * 10, y, 7, 18, 1, th->faint);
+        m->dots = th->meter == METER_DOTS;
+        m->n = m->dots ? 10 : 16;
+        if (slot >= 0 && slot < 5 && !meter_buf[slot])
+            meter_buf[slot] = lv_draw_buf_create(METER_W, METER_H, LV_COLOR_FORMAT_RGB565, 0);
+        m->buf = slot >= 0 && slot < 5 ? meter_buf[slot] : NULL;
+        if (!m->buf) return; /* no scale rather than a reboot */
+        m->canvas = lv_canvas_create(scr);
+        lv_canvas_set_draw_buf(m->canvas, m->buf);
+        lv_obj_set_pos(m->canvas, x, y);
     } else {
         m->bar = lv_bar_create(scr);
         bool blocks = th->meter == METER_BLOCKS;
@@ -666,11 +708,11 @@ static void meter_set(meter_t *m, float v)
 {
     bool low = v < 0.25f;
     uint32_t c = low ? (th == &themes[TH_APPLE] ? 0xFF4245 : th->accent) : m->color;
+    if (m->canvas) meter_paint(m, v);
     if (m->bar) {
         lv_bar_set_value(m->bar, (int32_t)(v * 100), LV_ANIM_OFF);
         lv_obj_set_style_bg_color(m->bar, lv_color_hex(c), LV_PART_INDICATOR);
     }
-    for (int i = 0; i < m->n; i++) recolor(m->cells[i], i < (int)roundf(v * m->n) ? c : th->faint);
     if (m->val) lv_label_set_text_fmt(m->val, th->meter == METER_BLOCKS ? "%d %%" : "%d", (int)(v * 100));
 }
 
@@ -794,7 +836,7 @@ static void care_open(lv_obj_t *scr)
         lv_obj_t *l = th_text(scr, th->small, th->dim, names[i]);
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_LEFT, 0);
         lv_obj_set_pos(l, 62, y);
-        meter_make(&care.m[i], scr, 196, y + 2, th == &themes[TH_APPLE] ? apple[i] : th->good);
+        meter_make(&care.m[i], scr, 196, y + 2, th == &themes[TH_APPLE] ? apple[i] : th->good, i);
     }
     care.state = th_text(scr, th->small, th->dim, "");
     lv_obj_align(care.state, LV_ALIGN_TOP_MID, 0, 302);
@@ -817,8 +859,11 @@ static void care_open(lv_obj_t *scr)
 
 static void care_close(void)
 {
+    int i;
     if (care.timer) lv_timer_delete(care.timer), care.timer = NULL;
     if (care.fill) lv_timer_delete(care.fill), care.fill = NULL;
+    /* the canvases die with the screen; the buffers stay for the fade and the next open */
+    for (i = 0; i < 5; i++) care.m[i].canvas = NULL, care.m[i].buf = NULL;
 }
 
 /* ================= ball: roll onto the hearts before the ring runs out; touching the rim starts over ===== */

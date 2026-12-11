@@ -294,6 +294,8 @@ _, st = run("0.01:H0 0.3:P 1.0:d330,330 1.15:m240,240 1.3:m160,170 1.45:u", 2.4,
 ok &= check("honeycomb drag stays off the clock", st.get("screen") == "menu" and st.get("focus") not in (None, "0"), st)
 _, st = run("0.05:Y0 0.2:P 0.8:d233,233 0.9:u", 1.7, "hex-tap-clock")
 ok &= check("honeycomb tap centre opens the clock", st.get("screen") == "clock", st)
+_, st = run("0.05:Y0 0.3:P 1.0:d171,125 1.1:u", 1.8, "hex-tap-care")
+ok &= check("honeycomb tap Pip (Приборка, 5 canvases not 80 cells) stays up", st.get("screen") == "care", st)
 for style in range(4):
     for app in ("clock", "care", "qr"):
         _, st = run(f"0.02:Y{style} 0.12:o{app} 0.4:B", 0.8)
