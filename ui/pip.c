@@ -352,7 +352,13 @@ static struct {
 void pip_power(int seconds) { pw.after = seconds < 0 ? 0 : seconds, pw.idle = 0; }
 int pip_power_after(void) { return pw.after; }
 void pip_hold_awake(bool on) { pw.hold = on; }
-int pip_display_level(void) { return s.dark ? 0 : pw.dim ? 25 : 100; }
+int pip_display_level(void)
+{
+    int lv = s.dark ? 0 : pw.dim ? 25 : 100;
+    /* under 20% the panel stays dim even on the charger: a full-bright frame plus the speaker sags VSYS */
+    if (lv > 40 && s.bat_pct >= 0 && s.bat_pct < 20) lv = 40;
+    return lv;
+}
 
 static void light_up(void)
 {

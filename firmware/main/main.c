@@ -12,6 +12,7 @@
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "esp_pm.h"
+#include "esp_task_wdt.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
@@ -300,6 +301,13 @@ static bool pmu_init(i2c_master_bus_handle_t bus)
     pmu_set(AXP_ADC_CTRL, (uint8_t)(adc | 0x01));
     pmu_set(AXP_IRQ_EN2, (uint8_t)(irq | 0x08));
     pmu_set(AXP_IRQ_STATUS2, 0xFF); /* forget presses from before we started */
+    /* VBUS current limit, bits 2..0 of 0x16: 4 = 1500 mA. The chip often boots at 100 mA, and then the
+       panel plus the speaker at a low cell sags VSYS and the PMIC cuts every rail. */
+    int cur = pmu_get(0x16);
+    if (cur >= 0) pmu_set(0x16, (uint8_t)((cur & 0xF8) | 4));
+    /* long-press power-off, bits 3..2 of 0x27: 3 = 10 s. A slow tap must not be the factory 4 s cutoff. */
+    int keyt = pmu_get(0x27);
+    if (keyt >= 0) pmu_set(0x27, (uint8_t)((keyt & 0xF3) | (3 << 2)));
     return true;
 }
 
@@ -408,6 +416,11 @@ static void pm_lit(bool lit)
     ESP_LOGI(TAG, "chip %s", lit ? "awake" : "sleeping between wakeups");
 }
 
+/* Side keys are read here, but opening a screen is deep LVGL. That used to run on this task's 4 KB
+   stack and overflowed on Часы (sixty lines), Пип (eighty meter cells) and QR, worst from the honeycomb
+   because the tap path was already inside the menu timer. The LVGL task applies them. */
+static volatile int pend_down = -1, pend_up = -1;
+
 static void sensors_task(void *arg)
 {
     bool imu = qmi_init(bsp_i2c_get_handle());
@@ -441,19 +454,40 @@ static void sensors_task(void *arg)
         if (have_a) shell_imu(a[0], a[1], a[2], dt), shell_gyro(g[0], g[1], g[2], dt);
         if (mic_db() > mic_peak) mic_peak = mic_db();
         shell_time(pet_clock(), tz_min);
-        if (now - last_save > SAVE_EVERY_S * 1000000LL) last_save = now, pet_save();
+        static uint8_t pet_blob[256];
+        size_t pet_n = 0;
+        bool save_pet = false;
+        int save_theme = -1;
+        if (now - last_save > SAVE_EVERY_S * 1000000LL) {
+            const void *p = pip_pet_state(&pet_n);
+            if (p && pet_n && pet_n <= sizeof pet_blob) memcpy(pet_blob, p, pet_n), save_pet = true, last_save = now;
+        }
+        if (theme_index() != theme_saved) save_theme = theme_index();
         /* the bottom key is GPIO 0; the top one reaches us as the AXP2101's short-press interrupt
-           (a long press is the PMU's own power off) */
-        if (boot_prev && !boot) shell_button(PIP_BTN_BOOT);
-        if (!boot_prev && boot) shell_button_up(PIP_BTN_BOOT); /* let go: the remote scrolls while it is held */
-        if (pwr) shell_button(PIP_BTN_PWR);
+           (a long press of 10 s is the PMU's own power off) */
+        if (boot_prev && !boot) pend_down = PIP_BTN_BOOT;
+        if (!boot_prev && boot) pend_up = PIP_BTN_BOOT; /* let go: the remote scrolls while it is held */
+        if (pwr) pend_down = PIP_BTN_PWR;
         if (power && now - last_bat > 2000000) last_bat = now, pmu_battery();
-        theme_keep();
         pip_info_t in;
         pip_get_info(&in);
         panel_want = pip_display_level();
         bool quiet = pip_eco_on() && !panel_want; /* saving energy: Bluetooth sleeps with the screen */
         ui_unlock();
+        if (save_pet) { /* NVS stalls; it must not sit inside the UI lock or every frame waits */
+            nvs_handle_t h;
+            if (nvs_open("keypet", NVS_READWRITE, &h) == ESP_OK) {
+                if (nvs_set_blob(h, "pet", pet_blob, pet_n) == ESP_OK) nvs_commit(h);
+                nvs_close(h);
+            }
+        }
+        if (save_theme >= 0) {
+            nvs_handle_t h;
+            if (nvs_open("keypet", NVS_READWRITE, &h) == ESP_OK) {
+                if (nvs_set_i8(h, "theme", (int8_t)save_theme) == ESP_OK) nvs_commit(h), theme_saved = save_theme;
+                nvs_close(h);
+            }
+        }
         boot_prev = boot;
         if (quiet != ble_off) ble_off = quiet, ble_quiet(quiet);
         if (lit_held != (panel_want > 0)) lit_held = panel_want > 0, pm_lit(lit_held);
@@ -473,6 +507,12 @@ static void sensors_task(void *arg)
                      shell_battery_text(), bat.mv, bat.usb ? ", USB" : "", pip_eco_on() ? ", eco" : "");
             ESP_LOGI(TAG, "screen %s: %d frames/s to the panel, render %.1f ms, lvgl stack free %d", shell_where(), frames_sent / 5,
                      render_ms, pip_lvgl_stack_free());
+            ESP_LOGI(TAG, "heap up %lus internal %u largest %u  psram %u largest %u",
+                     (unsigned long)(esp_timer_get_time() / 1000000),
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
             frames_sent = 0;
             ESP_LOGI(TAG, "panel: TE wait %.1f ms (in parallel), stream %.0f rows/ms (%.1f MB/s)", te_wait_ms, stream_rows_per_ms, stream_mb_s);
             /* the averages above hide a single slow frame: the worst of the last 5 s, and what was on */
@@ -703,8 +743,13 @@ static uint32_t tick_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); 
 
 static void lvgl_task(void *arg)
 {
+    (void)arg;
+    esp_task_wdt_add(NULL); /* idle tasks are already watched; this task is what freezes the glass */
     for (;;) {
+        esp_task_wdt_reset();
         ui_lock();
+        if (pend_down >= 0) { int id = pend_down; pend_down = -1; shell_button(id); }
+        if (pend_up >= 0) { int id = pend_up; pend_up = -1; shell_button_up(id); }
         uint32_t wait = lv_timer_handler();
         ui_unlock();
         /* Pip's tick asks every 4 ms; dark, nothing is drawn, so 20 times a second lets the chip sleep between */
@@ -891,12 +936,12 @@ void app_main(void)
     ui_unlock();
     {
         TaskHandle_t lvgl;
-        xTaskCreatePinnedToCore(lvgl_task, "lvgl", 10240, NULL, 6, &lvgl, 0); /* was 8192: opening a screen is a deep call */
+        xTaskCreatePinnedToCore(lvgl_task, "lvgl", 16384, NULL, 6, &lvgl, 0); /* 10240 overflowed opening Часы/Пип/QR from the honeycomb */
         pip_lvgl_task(lvgl);
     }
 
     voice_init(AUDIO_RATE);
-    xTaskCreate(sensors_task, "sensors", 4096, NULL, 5, NULL);
+    xTaskCreate(sensors_task, "sensors", 6144, NULL, 5, NULL);
     xTaskCreate(audio_task, "audio", 4096, NULL, 6, NULL);
     ble_start();
     debug_start();

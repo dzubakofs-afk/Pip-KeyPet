@@ -217,7 +217,10 @@ static void clock_open(lv_obj_t *scr)
     ck.timer = lv_timer_create(clock_tick, 250, NULL);
 }
 
-static void clock_close(void) { lv_timer_delete(ck.timer); }
+static void clock_close(void)
+{
+    if (ck.timer) lv_timer_delete(ck.timer), ck.timer = NULL;
+}
 
 /* ================= timer: drag the arc to set minutes, it keeps running when you leave ================= */
 
@@ -480,6 +483,7 @@ static struct {
 
 static void qr_render(int i)
 {
+    if (i < 0 || i >= 8 || !qr.buf[i] || !qr.buf[i]->data) return; /* a failed PSRAM alloc must not be drawn into */
     if (qr.done >> i & 1) return;
     qr.done |= (uint8_t)(1 << i);
     const char *text = profile_link(i)->url;
@@ -591,6 +595,7 @@ static void qr_open(lv_obj_t *scr)
     for (int k = 0; k < QR_COUNT && k < 8; k++) {
         if (qr.buf[k] && qr.size != size) lv_draw_buf_destroy(qr.buf[k]), qr.buf[k] = NULL, qr.done = 0;
         if (!qr.buf[k]) qr.buf[k] = lv_draw_buf_create(size, size, LV_COLOR_FORMAT_ARGB8888, 0);
+        if (!qr.buf[k]) continue;
     }
     qr.size = size;
     if (!qr.warm) qr.warm = lv_timer_create(qr_warm, 60, NULL);
@@ -812,7 +817,7 @@ static void care_open(lv_obj_t *scr)
 
 static void care_close(void)
 {
-    lv_timer_delete(care.timer);
+    if (care.timer) lv_timer_delete(care.timer), care.timer = NULL;
     if (care.fill) lv_timer_delete(care.fill), care.fill = NULL;
 }
 
@@ -1804,6 +1809,7 @@ static void e8_shown(lv_anim_t *a) { (void)a; e8.asking = false; }
 static void e8_reveal(lv_anim_t *a)
 {
     (void)a;
+    if (!e8.tri) { e8.asking = false; return; }
     lv_obj_add_flag(e8.eight, LV_OBJ_FLAG_HIDDEN);
     lv_label_set_text(e8.says, th_label(eight_says[lv_rand(0, sizeof eight_says / sizeof eight_says[0] - 1)]));
     lv_obj_remove_flag(e8.tri, LV_OBJ_FLAG_HIDDEN);
@@ -1862,26 +1868,31 @@ static void e8_open(lv_obj_t *scr)
     lv_obj_t *n8 = th_text(disc, th->digits, 0x0A0A1E, "8");
     lv_obj_center(n8);
     const int tw = 300, tht = 250;
-    if (!e8.tri_buf) {
-        e8.tri_buf = lv_draw_buf_create(tw, tht, LV_COLOR_FORMAT_ARGB8888, 0);
-        uint32_t *px = (uint32_t *)e8.tri_buf->data;
-        for (int y = 0; y < tht; y++)
-            for (int x = 0; x < tw; x++) { /* inside all three edges, antialiased by the nearest one */
-                float d = fminf(edge(x + 0.5f, y + 0.5f, 2, 2, tw - 2, 2), fminf(edge(x + 0.5f, y + 0.5f, tw - 2, 2, tw / 2.0f, tht - 2),
-                                                                             edge(x + 0.5f, y + 0.5f, tw / 2.0f, tht - 2, 2, 2)));
-                float a = d > 1 ? 1 : d < 0 ? 0 : d;
-                px[(size_t)y * (e8.tri_buf->header.stride / 4) + x] = (uint32_t)(a * 255) << 24 | 0x2B3BBF;
-            }
-    }
-    e8.tri = lv_image_create(b);
-    lv_image_set_src(e8.tri, e8.tri_buf);
-    lv_obj_align(e8.tri, LV_ALIGN_CENTER, 0, 12);
-    e8.says = th_text(e8.tri, th->small, 0xFFFFFF, "");
-    lv_obj_set_width(e8.says, 190);
-    lv_label_set_long_mode(e8.says, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_line_space(e8.says, 2, 0);
-    lv_obj_align(e8.says, LV_ALIGN_TOP_MID, 0, 26);
-    lv_obj_add_flag(e8.tri, LV_OBJ_FLAG_HIDDEN);
+    if (!e8.tri_buf) e8.tri_buf = lv_draw_buf_create(tw, tht, LV_COLOR_FORMAT_ARGB8888, 0);
+    if (e8.tri_buf && e8.tri_buf->data && e8.tri_buf->header.cf) {
+        /* drawn once; a failed alloc leaves the ball without the triangle instead of crashing */
+        static int tri_drawn;
+        if (!tri_drawn) {
+            uint32_t *px = (uint32_t *)e8.tri_buf->data;
+            for (int y = 0; y < tht; y++)
+                for (int x = 0; x < tw; x++) {
+                    float d = fminf(edge(x + 0.5f, y + 0.5f, 2, 2, tw - 2, 2), fminf(edge(x + 0.5f, y + 0.5f, tw - 2, 2, tw / 2.0f, tht - 2),
+                                                                                 edge(x + 0.5f, y + 0.5f, tw / 2.0f, tht - 2, 2, 2)));
+                    float a = d > 1 ? 1 : d < 0 ? 0 : d;
+                    px[(size_t)y * (e8.tri_buf->header.stride / 4) + x] = (uint32_t)(a * 255) << 24 | 0x2B3BBF;
+                }
+            tri_drawn = 1;
+        }
+        e8.tri = lv_image_create(b);
+        lv_image_set_src(e8.tri, e8.tri_buf);
+        lv_obj_align(e8.tri, LV_ALIGN_CENTER, 0, 12);
+        e8.says = th_text(e8.tri, th->small, 0xFFFFFF, "");
+        lv_obj_set_width(e8.says, 190);
+        lv_label_set_long_mode(e8.says, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_line_space(e8.says, 2, 0);
+        lv_obj_align(e8.says, LV_ALIGN_TOP_MID, 0, 26);
+        lv_obj_add_flag(e8.tri, LV_OBJ_FLAG_HIDDEN);
+    } else e8.tri = NULL;
     lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(scr, e8_tap, LV_EVENT_CLICKED, NULL);
 }

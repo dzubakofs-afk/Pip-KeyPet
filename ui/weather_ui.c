@@ -67,7 +67,7 @@ static void refresh(void)
     lv_obj_set_style_opa(txt_l, LV_OPA_COVER, 0);
     lv_obj_set_style_opa(city_l, LV_OPA_COVER, 0);
     lv_obj_set_style_opa(meta_l, LV_OPA_COVER, 0);
-    lv_obj_set_style_opa(icon, LV_OPA_COVER, 0);
+    if (icon) lv_obj_set_style_opa(icon, LV_OPA_COVER, 0);
     if (!weather_has()) {
         lv_label_set_text(temp_l, "");
         th_user(txt_l, "");
@@ -94,11 +94,18 @@ static void refresh(void)
         lv_obj_set_style_opa(txt_l, LV_OPA_40, 0);
         lv_obj_set_style_opa(city_l, LV_OPA_40, 0);
         lv_obj_set_style_opa(meta_l, LV_OPA_40, 0);
-        lv_obj_set_style_opa(icon, LV_OPA_40, 0);
+        if (icon) lv_obj_set_style_opa(icon, LV_OPA_40, 0);
         lv_label_set_text(hint, th_label("данные старше 3 часов"));
         lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, 340);
         lv_obj_remove_flag(hint, LV_OBJ_FLAG_HIDDEN);
     }
+}
+
+static void weather_buf_free(lv_event_t *e)
+{
+    lv_draw_buf_t *b = lv_event_get_user_data(e);
+    if (b) lv_draw_buf_destroy(b);
+    if (ibuf == b) ibuf = NULL;
 }
 
 void weather_open(lv_obj_t *scr)
@@ -106,12 +113,16 @@ void weather_open(lv_obj_t *scr)
     card = scr;
     th_header(scr, "погода", 36);
     ibuf = lv_draw_buf_create(22, 22, LV_COLOR_FORMAT_ARGB8888, 0);
+    icon = NULL;
+    if (ibuf) {
     icon = lv_canvas_create(scr);
+    lv_obj_add_event_cb(icon, weather_buf_free, LV_EVENT_DELETE, ibuf);
     lv_canvas_set_draw_buf(icon, ibuf);
     lv_obj_set_style_bg_opa(icon, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(icon, 0, 0);
     lv_obj_set_style_shadow_width(icon, 0, 0);
     lv_obj_align(icon, LV_ALIGN_TOP_MID, -78, 112);
+    }
     temp_l = th_text_at(scr, th->body, th->text, "", -1, 112);
     txt_l = th_text_at(scr, th->body, th->text, "", -1, 168);
     two_lines(txt_l, 300);

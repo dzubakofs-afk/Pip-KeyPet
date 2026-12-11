@@ -1,4 +1,5 @@
 #include "voice.h"
+#include "shell.h"
 #include <math.h>
 #include <string.h>
 
@@ -122,9 +123,19 @@ static void compose(phrase_t *p, int sound)
 }
 
 void voice_init(int rate) { v.rate = rate; v.i = v.cur.n = 0; v.rng = 0x1234567u; v.noise = 99; v.clip = NULL; v.clip_i = v.clip_n = 0; }
-void voice_say(int sound) { if (sound >= 0 && sound < VOICE_COUNT) v.pending = sound; }
+static int voice_low_bat(void) /* under 20% the speaker stays quiet, charging or not */
+{
+    int pct = shell_battery_level(NULL);
+    return pct >= 0 && pct < 20;
+}
+void voice_say(int sound)
+{
+    if (voice_low_bat()) return;
+    if (sound >= 0 && sound < VOICE_COUNT) v.pending = sound;
+}
 void voice_clip(const int16_t *pcm, int n, float gain)
 {
+    if (voice_low_bat()) return;
     if (!pcm || n <= 0 || v.volume <= 0) return;
     v.clip_i = v.clip_n; /* idle while the pointer changes */
     v.clip = pcm, v.clip_n = n, v.clip_gain = gain < 0 ? 0 : gain;

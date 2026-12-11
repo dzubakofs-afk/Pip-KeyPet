@@ -292,6 +292,12 @@ _, st = run("0.2:Y1 0.5:P 1.0:d400,196 1.15:m280,196 1.3:m140,196 1.45:u", 2.3, 
 ok &= check("carousel drag stays on the icon it reached", st.get("screen") == "menu" and st.get("focus") == "2", st)
 _, st = run("0.01:H0 0.3:P 1.0:d330,330 1.15:m240,240 1.3:m160,170 1.45:u", 2.4, "hex-drag")
 ok &= check("honeycomb drag stays off the clock", st.get("screen") == "menu" and st.get("focus") not in (None, "0"), st)
+_, st = run("0.05:Y0 0.2:P 0.8:d233,233 0.9:u", 1.7, "hex-tap-clock")
+ok &= check("honeycomb tap centre opens the clock", st.get("screen") == "clock", st)
+for style in range(4):
+    for app in ("clock", "care", "qr"):
+        _, st = run(f"0.02:Y{style} 0.12:o{app} 0.4:B", 0.8)
+        ok &= check(f"style {style}: open {app} and leave", st.get("screen") == "menu", st)
 _, st = run("0.3:ostyle 0.9:d233,322 1.05:u", 1.6, "style-row")
 ok &= check("Стиль: one tap from the list reaches the ring", st.get("screen") == "style" and st.get("menu") == "3", st)
 _, st = run("0.3:ostyle 0.9:d233,322 1.05:u 1.3:B", 1.9, "style-back")
