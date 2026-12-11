@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -49,6 +50,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -118,10 +120,15 @@ fun PipChrome(tab: String, showBack: Boolean, onBack: () -> Unit = {}, content: 
     }, bottomBar = {
         NavigationBar {
             tabs.forEach { (id, label) ->
-                NavigationBarItem(selected = id == tab, onClick = {}, icon = { Text(label.take(1)) }, label = { Text(label) })
+                NavigationBarItem(selected = id == tab, onClick = {}, icon = { Text(label.take(1)) }, label = { BarLabel(label) })
             }
         }
     }) { pad -> Box(Modifier.padding(pad)) { content() } }
+}
+
+@Composable
+fun BarLabel(text: String) {
+    Text(text, fontSize = 10.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
 }
 
 @Composable
@@ -167,7 +174,9 @@ fun PairScreen(phase: Phase, devices: List<Seen>, log: String, onScan: () -> Uni
         Spacer(Modifier.height(8.dp))
         OutlinedButton(onClick = onDemo, modifier = Modifier.fillMaxWidth()) { Text("Открыть без брелока") }
         Spacer(Modifier.height(12.dp))
-        Text(if (log.isBlank()) "журнал пуст" else log, color = Dim, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+        SelectionContainer {
+            Text(if (log.isBlank()) "журнал пуст" else log, color = Dim, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+        }
     }
 }
 

@@ -37,6 +37,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -83,15 +84,14 @@ private val tabs = listOf("home" to "Дом", "weather" to "Погода", "look
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Root(hub: PipHub, activity: MainActivity) {
-    var rev by remember { mutableIntStateOf(0) }
+internal fun Root(hub: PipHub, activity: ComponentActivity) {
+    var tick by remember { mutableIntStateOf(0) }
     val nav = rememberNavController()
     DisposableEffect(hub) {
-        hub.heard = { rev++ }
-        hub.phaseHeard = { rev++ }
-        onDispose { }
+        hub.heard = { tick++ }
+        hub.phaseHeard = { tick++ }
+        onDispose { hub.heard = {}; hub.phaseHeard = {} }
     }
-    rev.let { }
     val prefs = activity.getSharedPreferences("pip", android.content.Context.MODE_PRIVATE)
     val celsius = prefs.getBoolean("c", true)
     val back by nav.currentBackStackEntryAsState()
@@ -110,39 +110,44 @@ private fun Root(hub: PipHub, activity: MainActivity) {
         bottomBar = {
             NavigationBar {
                 tabs.forEach { (id, label) ->
-                    NavigationBarItem(selected = route == id, onClick = {
+                    NavigationBarItem(modifier = Modifier.testTag("tab-$id"), selected = route == id, onClick = {
                         nav.navigate(id) {
                             popUpTo("home") { saveState = true }
                             launchSingleTop = true
                             restoreState = true
                         }
-                    }, icon = { Text(label.take(1)) }, label = { Text(label) })
+                    }, icon = { Text(label.take(1)) }, label = { BarLabel(label) })
                 }
             }
         },
     ) { pad ->
         NavHost(nav, startDestination = "home", modifier = Modifier.padding(pad)) {
             composable("home", deepLinks = listOf(navDeepLink { uriPattern = "pip://home" })) {
-                if (hub.phase != Phase.Connected && !prefs.getBoolean("demo", false))
+                // tick читается на каждом экране: иначе страница не перерисовывается, когда связь меняет фазу.
+                if (tick >= 0 && hub.phase != Phase.Connected && !prefs.getBoolean("demo", false))
                     PairScreen(hub.phase, hub.found, hub.log, { hub.start() }, { hub.connect(it) }, { hub.useDemo() })
                 else HomeScreen(hub.state, hub.phase, { hub.send(Protocol.op("find")) }, { hub.send(Protocol.op("pet")) }) {
                     nav.navigate(if (it == Dest.About) "about" else it.name.lowercase())
                 }
             }
             composable("weather") {
+                if (tick < 0) return@composable
                 WeatherScreen(hub.state, celsius, { prefs.edit().putBoolean("c", it).apply() }) { city ->
                     prefs.edit().putString("city", city).apply()
                     Thread { try { openMeteo(city, prefs.getBoolean("c", true))?.let { hub.send(it) } } catch (_: Exception) {} }.start()
                 }
             }
             composable("look") {
+                if (tick < 0) return@composable
                 LookScreen(hub.state, { hub.send(Protocol.set(mapOf("theme" to it))) }, { hub.send(Protocol.set(mapOf("menu" to it))) },
                     { hub.send(Protocol.set(mapOf("click" to if (it) 1 else 0))) })
             }
             composable("games") {
+                if (tick < 0) return@composable
                 GamesScreen(hub.state, { hub.send(Protocol.op("open", mapOf("id" to it))) }) { hub.send(Protocol.op("open", mapOf("id" to "maze"))) }
             }
             composable("settings") {
+                if (tick < 0) return@composable
                 SettingsScreen(hub.state,
                     { hub.send(Protocol.set(mapOf("bright" to it))) },
                     { hub.send(Protocol.set(mapOf("power" to it))) },
@@ -154,8 +159,12 @@ private fun Root(hub: PipHub, activity: MainActivity) {
                     { hub.send(Protocol.op("reset")) },
                     { nav.navigate("about") })
             }
-            composable("about") { AboutScreen(hub.state) }
+            composable("about") {
+                if (tick < 0) return@composable
+                AboutScreen(hub.state)
+            }
             composable("pair") {
+                if (tick < 0) return@composable
                 PairScreen(hub.phase, hub.found, hub.log, { hub.start() }, { hub.connect(it) }, { hub.useDemo(); nav.popBackStack() })
             }
         }

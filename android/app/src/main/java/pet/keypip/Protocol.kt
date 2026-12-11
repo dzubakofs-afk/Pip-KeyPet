@@ -2,7 +2,7 @@ package pet.keypip
 
 /** Same flat JSON the firmware's pipproto.c speaks. Version 1. */
 data class PipState(
-    val fw: String = "1.4.0",
+    val fw: String = "1.4.1",
     val mood: String = "content",
     val react: String = "",
     val bat: Int = -1,
@@ -51,7 +51,7 @@ object Protocol {
         fun i(k: String, d: Int) = intField(json, k) ?: d
         fun s(k: String, d: String) = strField(json, k) ?: d
         return PipState(
-            fw = s("fw", "1.4.0"), mood = s("mood", "content"), react = s("react", ""),
+            fw = s("fw", "1.4.1"), mood = s("mood", "content"), react = s("react", ""),
             bat = i("bat", -1), chg = i("chg", 0) != 0, bright = i("bright", 80), power = i("power", 30),
             eco = i("eco", 0) != 0, chime = i("chime", 1) != 0, theme = i("theme", 1), menu = i("menu", 2),
             privacy = i("privacy", 1), vol = i("vol", 70), click = i("click", 1) != 0,
