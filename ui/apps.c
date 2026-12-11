@@ -573,8 +573,14 @@ static void qr_gesture(lv_event_t *e)
 
 static void qr_close(void)
 {
+    int k;
     lv_anim_delete(&qr, qr_slide);
     if (qr.warm) lv_timer_delete(qr.warm), qr.warm = NULL;
+    if (qr.img[0]) lv_image_set_src(qr.img[0], NULL);
+    if (qr.img[1]) lv_image_set_src(qr.img[1], NULL);
+    for (k = 0; k < 8; k++)
+        if (qr.buf[k]) lv_draw_buf_destroy(qr.buf[k]), qr.buf[k] = NULL;
+    qr.done = 0;
 }
 
 static void qr_open(lv_obj_t *scr)
@@ -1193,6 +1199,8 @@ static void mz_open(lv_obj_t *scr)
 static void mz_close(void)
 {
     if (mz.timer) lv_timer_delete(mz.timer), mz.timer = NULL;
+    if (mz.walls) lv_image_set_src(mz.walls, NULL);
+    if (mz_buf) lv_draw_buf_destroy(mz_buf), mz_buf = NULL;
     mz.level = 0, mz.won = false; /* the next open is level 1 again */
     if (mz.solved) pip_action(PIP_ACT_PLAY); /* playing with him counts */
 }
@@ -2201,7 +2209,17 @@ static void dc_step(lv_timer_t *t)
 }
 
 static bool dc_button(int id) { if (id != PIP_BTN_PWR) return false; dc_throw(0, 0); return true; }
-static void dc_close(void) { if (dc.timer) lv_timer_delete(dc.timer), dc.timer = NULL; }
+static lv_draw_buf_t *dc_cup;
+static uint32_t dc_cup_for = 0xFFFFFFFF;
+static void dc_close(void)
+{
+    if (dc.timer) lv_timer_delete(dc.timer), dc.timer = NULL;
+    if (dc.img) lv_image_set_src(dc.img, NULL);
+    if (dc.buf) lv_draw_buf_destroy(dc.buf), dc.buf = NULL;
+    if (dc.shadow) lv_obj_set_style_bg_image_src(lv_obj_get_parent(dc.shadow), NULL, 0);
+    if (dc_cup) lv_draw_buf_destroy(dc_cup), dc_cup = NULL;
+    dc_cup_for = 0xFFFFFFFF;
+}
 
 static void dc_open(lv_obj_t *scr)
 {
@@ -2212,14 +2230,12 @@ static void dc_open(lv_obj_t *scr)
     dc.ext = DIE_IMG / 2;
     /* the cup, drawn once into the screen's background: the floor lit a little, the wall darkening up to the rim
        (dithered so the dark steps do not band; big circles as objects cost the board ~20 ms a frame under the die) */
-    static lv_draw_buf_t *cup;
-    static uint32_t cup_for = 0xFFFFFFFF;
-    if (!cup) cup = lv_draw_buf_create(SCR, SCR, LV_COLOR_FORMAT_RGB565, 0);
-    if (cup_for != (th->bg ^ th->panel << 1)) {
-        cup_for = th->bg ^ th->panel << 1;
+    if (!dc_cup) dc_cup = lv_draw_buf_create(SCR, SCR, LV_COLOR_FORMAT_RGB565, 0);
+    if (dc_cup_for != (th->bg ^ th->panel << 1)) {
+        dc_cup_for = th->bg ^ th->panel << 1;
         static const uint8_t bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
-        uint16_t *px = (uint16_t *)cup->data;
-        uint32_t stride = cup->header.stride / 2;
+        uint16_t *px = (uint16_t *)dc_cup->data;
+        uint32_t stride = dc_cup->header.stride / 2;
         for (int y = 0; y < SCR; y++)
             for (int x = 0; x < SCR; x++) {
                 float r = hypotf(x + 0.5f - SCR / 2.0f, y + 0.5f - SCR / 2.0f), t = fmaxf(0, fminf(1, (r - 150) / 83));
@@ -2232,7 +2248,7 @@ static void dc_open(lv_obj_t *scr)
                 px[y * stride + x] = (uint16_t)(q[0] << 11 | (q[1] << 1 | q[1] >> 4) << 5 | q[2]);
             }
     }
-    lv_obj_set_style_bg_image_src(scr, cup, 0);
+    lv_obj_set_style_bg_image_src(scr, dc_cup, 0);
     dc.shadow = th_box(scr, 0, 0, 10, 10, LV_RADIUS_CIRCLE, 0x000000);
     for (int i = 0; i < 3; i++) dc.R[i][i] = 1;
     /* it starts up near you, showing a random face square on */

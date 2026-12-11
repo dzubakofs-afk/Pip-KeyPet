@@ -61,8 +61,17 @@ static bool icons_stale = true;
 static bool hex_dirty = true;
 static lv_draw_buf_t *own_disc[24]; /* a second app sharing an icon but not its colour */
 static uint32_t app_col(int i) { return apps[i].color ? apps[i].color : th->accent; }
-static lv_draw_buf_t *disc_full(int i) { return own_disc[i] ? own_disc[i] : sh.sprites[apps[i].icon]; }
-static void icons_build(void) /* baked discs: slow, so only when the theme changes */
+static lv_draw_buf_t *sprite_of(int icon)
+{
+    if (icon < 0 || icon >= ICON_COUNT) return NULL;
+    if (!sh.sprites[icon]) {
+        sh.sprites[icon] = lv_draw_buf_create(ICON, ICON, LV_COLOR_FORMAT_RGB565A8, 0);
+        LV_ASSERT_MALLOC(sh.sprites[icon]);
+    }
+    return sh.sprites[icon];
+}
+static lv_draw_buf_t *disc_full(int i) { return own_disc[i] ? own_disc[i] : sprite_of(apps[i].icon); }
+static void icons_build(void) /* baked discs: slow, so only when a screen that shows them is opened */
 {
     int i, j;
     if (!icons_stale) return;
@@ -77,7 +86,7 @@ static void icons_build(void) /* baked discs: slow, so only when the theme chang
         if (clash) {
             if (!own_disc[i]) own_disc[i] = lv_draw_buf_create(ICON, ICON, LV_COLOR_FORMAT_RGB565A8, 0);
             b = own_disc[i];
-        } else b = sh.sprites[apps[i].icon];
+        } else b = sprite_of(apps[i].icon);
         if (!b) continue;
         doodle_icon_565a8(apps[i].icon, col, 256, b->data, (int)b->header.stride, ICON);
         if (sh.icons[i]) lv_obj_invalidate(sh.icons[i]);
@@ -278,21 +287,51 @@ static void raise_bat(void)
     if (p && lv_obj_get_child(p, -1) != sh.bat) lv_obj_move_foreground(sh.bat);
 }
 
-static void hex_bake(void)
+static void icon_unsr(const void *src)
+{
+    int i;
+    if (!src) return;
+    for (i = 0; i < app_total && i < 24; i++)
+        if (sh.icons[i] && lv_image_get_src(sh.icons[i]) == src) lv_image_set_src(sh.icons[i], NULL);
+}
+
+static void hex_drop(int i)
+{
+    int s;
+    for (s = 0; s < 3; s++)
+        if (hexb[i][s]) icon_unsr(hexb[i][s]), lv_draw_buf_destroy(hexb[i][s]), hexb[i][s] = NULL;
+    hex_bucket[i] = -1;
+}
+
+static void hex_free(void)
+{
+    int i;
+    for (i = 0; i < 24; i++) hex_drop(i);
+    hex_dirty = true;
+    hex_focus_drawn = -2;
+}
+
+static void hex_bake(void) /* only the icons on screen: the games grid does not keep the whole menu */
 {
     static const int side[3] = {HEX_SM, HEX_MD, HEX_LG};
-    int i, s;
-    if (icons_stale) icons_build(); /* that also marks the baked sizes dirty */
-    if (!hex_dirty && hexb[0][0]) return;
-    for (i = 0; i < app_total && i < 24; i++) {
+    int i, s, missing = 0;
+    for (i = 0; i < 24; i++) {
+        int in = i >= sh.lo && i < sh.lo + sh.n;
+        if (!in) { hex_drop(i); continue; }
+        for (s = 0; s < 3; s++)
+            if (!hexb[i][s]) missing = 1;
+    }
+    if (!hex_dirty && !missing) return;
+    for (i = sh.lo; i < sh.lo + sh.n && i < 24; i++) {
         uint32_t col = app_col(i);
         for (s = 0; s < 3; s++) {
             if (!hexb[i][s]) {
                 hexb[i][s] = lv_draw_buf_create(side[s], side[s], LV_COLOR_FORMAT_RGB565A8, 0);
                 LV_ASSERT_MALLOC(hexb[i][s]);
             }
-            doodle_icon_565a8(apps[i].icon, col, s == 2 ? 256 : s == 1 ? 176 : 96, hexb[i][s]->data,
-                              (int)hexb[i][s]->header.stride, side[s]);
+            if (hex_dirty || missing)
+                doodle_icon_565a8(apps[i].icon, col, s == 2 ? 256 : s == 1 ? 176 : 96, hexb[i][s]->data,
+                                  (int)hexb[i][s]->header.stride, side[s]);
         }
         hex_bucket[i] = -1;
     }
@@ -730,6 +769,13 @@ static void ring_prepare(void)
     ring_trig_init();
     for (i = 0; i < app_total && i < 24; i++) {
         uint32_t col = app_col(i);
+        int in = i >= sh.lo && i < sh.lo + sh.n;
+        if (!in) {
+            if (ring_dim[i]) icon_unsr(ring_dim[i]), lv_draw_buf_destroy(ring_dim[i]), ring_dim[i] = NULL;
+            if (ring_near[i]) icon_unsr(ring_near[i]), lv_draw_buf_destroy(ring_near[i]), ring_near[i] = NULL;
+            if (ring_hot[i]) icon_unsr(ring_hot[i]), lv_draw_buf_destroy(ring_hot[i]), ring_hot[i] = NULL;
+            continue;
+        }
         if (ring_dim[i] && ring_near[i] && ring_hot[i] && !ring_icons_dirty) continue;
         if (!ring_dim[i]) ring_dim[i] = lv_draw_buf_create(RING_SM, RING_SM, LV_COLOR_FORMAT_RGB565A8, 0);
         if (!ring_near[i]) ring_near[i] = lv_draw_buf_create(RING_SM, RING_SM, LV_COLOR_FORMAT_RGB565A8, 0);
@@ -739,6 +785,18 @@ static void ring_prepare(void)
         ring_fill(ring_hot[i], apps[i].icon, col, 256, RING_LG);
     }
     ring_icons_dirty = 0;
+}
+
+static void ring_free(void)
+{
+    int i;
+    for (i = 0; i < 24; i++) {
+        if (ring_dim[i]) icon_unsr(ring_dim[i]), lv_draw_buf_destroy(ring_dim[i]), ring_dim[i] = NULL;
+        if (ring_near[i]) icon_unsr(ring_near[i]), lv_draw_buf_destroy(ring_near[i]), ring_near[i] = NULL;
+        if (ring_hot[i]) icon_unsr(ring_hot[i]), lv_draw_buf_destroy(ring_hot[i]), ring_hot[i] = NULL;
+    }
+    ring_icons_dirty = 1;
+    ring_focus_drawn = -2;
 }
 
 static void ring_bind(bool on)
@@ -759,7 +817,7 @@ static void ring_bind(bool on)
             lv_image_set_src(img, ring_dim[i]);
             lv_obj_set_size(img, RING_SM, RING_SM);
             lv_image_set_pivot(img, RING_SM / 2, RING_SM / 2);
-        } else {
+        } else if (sh.style == MENU_CAROUSEL) {
             lv_image_set_src(img, disc_full(i));
             lv_obj_set_size(img, ICON, ICON);
             lv_image_set_pivot(img, ICON / 2, ICON / 2);
@@ -893,7 +951,9 @@ void shell_set_menu_style(int style)
     if (style < 0 || style > MENU_RING) style = MENU_LIST;
     sh.style = style;
     sh.vx = sh.vy = 0;
-    if (style != MENU_LIST) icons_build();
+    if (style != MENU_RING) ring_free();
+    if (style != MENU_HONEYCOMB) hex_free();
+    if (style == MENU_CAROUSEL) icons_build(); /* the 150 px discs; the ring and the honeycomb bake their own */
     ring_bind(style == MENU_RING);
     bool list = style == MENU_LIST;
     for (int i = 0; i < app_total; i++) {
@@ -982,6 +1042,7 @@ static void restyle_menu(void)
     th_screen(sh.menu_scr);
     icons_stale = true; /* drawn when a menu style that shows them comes up */
     ring_icons_dirty = true;
+    hex_dirty = true;
     for (int i = 0; i < app_total; i++) {
         lv_obj_set_style_image_recolor(sh.lens_rows[i], lv_color_hex(TH_TERMINAL ? th->bg : th->text), 0);
         lv_image_set_src(sh.rows[i], NULL), lv_image_set_src(sh.lens_rows[i], NULL); /* the masks are about to change */
@@ -1206,10 +1267,7 @@ void shell_create(void)
 
     sh.menu_scr = lv_obj_create(NULL);
     lv_obj_remove_flag(sh.menu_scr, LV_OBJ_FLAG_SCROLLABLE);
-    for (int i = 0; i < ICON_COUNT; i++) {
-        sh.sprites[i] = lv_draw_buf_create(ICON, ICON, LV_COLOR_FORMAT_RGB565A8, 0);
-        LV_ASSERT_MALLOC(sh.sprites[i]);
-    }
+    /* 150 px discs wait until the carousel or a phone screen asks; the list and the face do not keep them */
     /* honeycomb: the first app in the middle, the rest spiralling out ring by ring */
     static const int dirs[6][2] = {{1, 0}, {0, 1}, {-1, 1}, {-1, 0}, {0, -1}, {1, -1}}; /* axial hex steps */
     int n = 0, q = 0, r = 0;
