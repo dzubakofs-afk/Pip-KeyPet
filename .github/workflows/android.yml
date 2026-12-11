@@ -1,0 +1,39 @@
+name: android
+on:
+  push:
+    branches: [main]
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      - name: test, lint, release apk
+        working-directory: android
+        run: gradle :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
+      - name: name the apk
+        run: cp android/app/build/outputs/apk/release/app-release.apk pip.apk
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: app-1.4.0
+          name: Приложение Пип 1.4.0
+          body: |
+            Подпись отладочным ключом (alias pip, пароль android). Это не ключ магазина.
+            Установка: разрешите неизвестные источники и откройте pip.apk.
+          files: pip.apk
+          make_latest: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

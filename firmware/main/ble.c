@@ -18,6 +18,7 @@
    neither notifications nor music is a computer too, and a computer once seen is known by its address.
    Everything the UI sees goes through phone.h, like the simulator's fake phone. */
 #include "board.h"
+#include "pipproto.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_random.h"
@@ -531,6 +532,7 @@ static uint16_t dbg_tx, nus_tx, gb_conn = BLE_HS_CONN_HANDLE_NONE;
 static int nus_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg);
 static void gb_feed(const uint8_t *d, int n);
 
+void ble_nus_send(const char *s);
 static void gb_send(const char *s) /* chunked to the link MTU: a notify bigger than that is dropped */
 {
     uint16_t c = gb_conn;
@@ -546,6 +548,8 @@ static void gb_send(const char *s) /* chunked to the link MTU: a notify bigger t
         at += k;
     }
 }
+
+void ble_nus_send(const char *s) { gb_send(s); }
 
 static void gb_music(const char *n) /* n: play pause playpause next previous volumeup volumedown forward rewind */
 {
@@ -716,6 +720,7 @@ static void gb_line(char *s)
 {
     int n = (int)strlen(s);
     while (n && (s[n - 1] == '\r' || s[n - 1] == ' ')) s[--n] = 0;
+    if (pipproto_is(s)) { piplink_line(s); return; }
     if (n >= 8 && (unsigned char)s[0] == 0x10 && !strncmp(s + 1, "setTime(", 8)) gb_time(s + 1);
     else if (n >= 6 && (unsigned char)s[0] == 0x10 && !strncmp(s + 1, "GB(", 3) && s[n - 1] == ')') {
         s[n - 1] = 0;
@@ -752,7 +757,7 @@ static void gb_hello(void)
     bool ch = false;
     int pct = shell_battery_level(&ch);
     char line[72];
-    gb_send("{\"t\":\"ver\",\"fw\":\"1.3.14\",\"hw\":\"Pip\"}\r\n");
+    gb_send("{\"t\":\"ver\",\"fw\":\"1.4.0\",\"hw\":\"Pip\"}\r\n");
     snprintf(line, sizeof line, "{\"t\":\"status\",\"bat\":%d,\"chg\":%d}\r\n", pct < 0 ? 0 : pct, ch ? 1 : 0);
     gb_send(line);
 }
@@ -1191,7 +1196,11 @@ static int gap_event(struct ble_gap_event *e, void *arg)
     }
     case BLE_GAP_EVENT_SUBSCRIBE:
         if (e->subscribe.attr_handle == nus_tx) {
-            if (e->subscribe.cur_notify) gb_conn = e->subscribe.conn_handle, gb_hello();
+            if (e->subscribe.cur_notify) {
+                gb_conn = e->subscribe.conn_handle;
+                gb_hello();
+                piplink_line("P1 {\"op\":\"get_state\"}");
+            }
             else if (gb_conn == e->subscribe.conn_handle) gb_conn = BLE_HS_CONN_HANDLE_NONE;
         }
         break;

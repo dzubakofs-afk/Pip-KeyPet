@@ -67,7 +67,8 @@ main{min-width:0}
 
 button{font:600 15px var(--sans);border-radius:12px;padding:10px 16px;border:1px solid var(--line);background:var(--raised);color:var(--text);cursor:pointer;min-height:46px;display:inline-flex;align-items:center;justify-content:center;gap:8px}
 button:hover{border-color:var(--dim)}
-button.main{background:var(--acc);border-color:var(--acc);color:#000}
+button.main,a.main{background:var(--acc);border-color:var(--acc);color:#000;text-decoration:none}
+a.main{display:inline-flex;align-items:center;justify-content:center;min-height:46px;border-radius:12px;padding:10px 16px;font:600 15px var(--sans)}
 button.main:hover{filter:brightness(1.08)}
 button:disabled{opacity:.45;cursor:default}
 :focus-visible{outline:2px solid var(--acc);outline-offset:2px}
@@ -145,6 +146,7 @@ details p{margin:8px 0 0}
       <div class="connect">
         <button class="main" id="usb">Подключить по кабелю</button>
         <button id="ble">Без кабеля, по Bluetooth</button>
+        <a class="main" href="https://github.com/dzubakofs-afk/Pip-KeyPet/releases/download/app-1.4.0/pip.apk">Скачать приложение для Android</a>
         <button id="install" hidden>Установить на телефон</button>
         <p class="muted" id="bleHint" hidden></p>
       </div>

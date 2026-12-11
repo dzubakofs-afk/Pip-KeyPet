@@ -160,8 +160,10 @@ static void group_leave(void);
 
 /* The list wheel's detent. Once per new item, and not faster than the click itself,
    so a spin does not restart the voice on every touch sample. Volume 0 (the mute) silences it. */
-static int detent_ix = -1;
+static int detent_ix = -1, click_on = 1;
 static uint32_t detent_at;
+void shell_set_click(int on) { click_on = on ? 1 : 0; }
+int shell_click(void) { return click_on; }
 static void menu_detent_arm(int index) { detent_ix = index; }
 static void menu_detent(int index)
 {
@@ -170,7 +172,7 @@ static void menu_detent(int index)
     if (lv_screen_active() != sh.menu_scr) return;
     if (detent_at && lv_tick_elaps(detent_at) < 45) return;
     detent_at = lv_tick_get();
-    voice_say(VOICE_TICK);
+    if (click_on) voice_say(VOICE_TICK);
 }
 
 /* ---------- carousel (the first menu, kept as an option) ---------- */

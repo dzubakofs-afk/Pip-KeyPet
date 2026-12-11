@@ -1255,6 +1255,8 @@ static void mz_close(void)
     if (mz.solved) pip_action(PIP_ACT_PLAY); /* playing with him counts */
 }
 
+int app_maze_level(void) { return mz.level + 1; }
+
 /* ================= stopwatch: top button starts and marks laps, bottom resets; tap pauses ================= */
 
 #define MAX_LAPS 99

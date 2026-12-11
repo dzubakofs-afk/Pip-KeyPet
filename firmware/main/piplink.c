@@ -1,0 +1,148 @@
+/* The companion protocol on the Nordic UART link. Gadgetbridge lines stay in ble.c. */
+#include "board.h"
+#include "pipproto.h"
+#include "pip.h"
+#include "shell.h"
+#include "theme.h"
+#include "phone.h"
+#include "profile.h"
+#include "voice.h"
+#include "charge.h"
+#include "snake.h"
+#include "mine.h"
+#include "weather.h"
+#include "crash.h"
+#include "esp_app_desc.h"
+#include "esp_heap_caps.h"
+#include "esp_timer.h"
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#include <sys/time.h>
+
+static void fill(pip_dev_t *d)
+{
+    pip_info_t in;
+    bool ch = false;
+    const esp_app_desc_t *app = esp_app_get_description();
+    pip_dev_init(d);
+    pip_get_info(&in);
+    d->bright = settings_brightness();
+    d->power = pip_power_after();
+    d->theme = theme_index();
+    d->menu = shell_menu_pick();
+    if (d->menu < 0) d->menu = shell_menu_style();
+    d->eco = pip_eco_on();
+    d->chime = charge_enabled();
+    d->privacy = phone_privacy();
+    d->vol = (int)(voice_volume() * 100.0f + 0.5f);
+    d->click = shell_click();
+    d->snake = snake_best();
+    d->mine = mine_best();
+    d->maze = app_maze_level();
+    d->bat = shell_battery_level(&ch);
+    d->chg = ch ? 1 : 0;
+    d->heap = (int)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    snprintf(d->mood, sizeof d->mood, "%s", in.mood ? in.mood : "");
+    snprintf(d->react, sizeof d->react, "%s", in.reaction ? in.reaction : "");
+    memset(d->fw, 0, sizeof d->fw);
+    if (app && app->version[0]) memcpy(d->fw, app->version, sizeof d->fw - 1);
+    else memcpy(d->fw, "1.4.0", 5);
+    memset(d->crash, 0, sizeof d->crash);
+    if (pip_crash_text()) memcpy(d->crash, pip_crash_text(), sizeof d->crash - 1);
+    if (weather_has() && weather_get() && weather_get()->loc[0]) {
+        memset(d->loc, 0, sizeof d->loc);
+        memcpy(d->loc, weather_get()->loc, sizeof d->loc - 1);
+    }
+}
+
+static void push(const pip_dev_t *d)
+{
+    settings_bright(d->bright);
+    pip_power(d->power);
+    pip_eco(d->eco);
+    charge_set_enabled(d->chime);
+    shell_set_theme(d->theme);
+    shell_choose_menu(d->menu);
+    phone_set_privacy(d->privacy);
+    voice_set_volume(d->vol / 100.0f);
+    shell_set_click(d->click);
+    settings_save();
+}
+
+static void send_state(const pip_dev_t *d)
+{
+    char buf[900];
+    int n = pip_dev_json(d, buf, sizeof buf - 2);
+    if (n < 0 || n >= (int)sizeof buf - 2) return;
+    buf[n++] = '\n';
+    buf[n] = 0;
+    ble_nus_send(buf);
+}
+
+static void ack(const char *op, int ok)
+{
+    char buf[80];
+    snprintf(buf, sizeof buf, "{\"v\":1,\"t\":\"ack\",\"op\":\"%s\",\"ok\":%d}\n", op, ok);
+    ble_nus_send(buf);
+}
+
+void piplink_line(const char *line)
+{
+    pip_cmd_t c;
+    pip_dev_t d;
+    int pr = pipproto_parse(line, &c);
+    if (pr == 0) return;
+    if (pr < 0) { ack("?", 0); return; }
+    ui_lock();
+    fill(&d);
+    if (!pip_dev_apply(&d, &c)) { ui_unlock(); ack(c.op, 0); return; }
+    if (!strcmp(c.op, "set") || !strcmp(c.op, "reset")) push(&d);
+    else if (!strcmp(c.op, "find")) voice_say(VOICE_POKE), pip_react(pip_find_mood("happy"), 2.0f, "found");
+    else if (!strcmp(c.op, "pet")) pip_meet();
+    else if (!strcmp(c.op, "open") && c.id[0]) shell_open(c.id);
+    else if (!strcmp(c.op, "weather")) {
+        char body[240];
+        snprintf(body, sizeof body,
+                 "{\"t\":\"weather\",\"temp\":%d,\"hum\":%d,\"code\":%d,\"txt\":\"%s\",\"wind\":1,\"wdir\":0,\"loc\":\"%s\",\"hi\":%d,\"lo\":%d}",
+                 c.temp_k, c.hum, c.code, c.txt, c.loc, c.hi_k, c.lo_k);
+        weather_apply(body);
+    } else if (!strcmp(c.op, "time") && c.unix_s > 1600000000) {
+        struct timeval tv = {.tv_sec = c.unix_s};
+        settimeofday(&tv, NULL);
+        tz_min = c.tz;
+    } else if (!strcmp(c.op, "notify")) {
+        time_t now = time(NULL);
+        struct tm tm;
+        gmtime_r(&now, &tm);
+        phone_note(1, c.app[0] ? c.app : "телефон", c.title, c.body, tm.tm_hour, tm.tm_min, false);
+    } else if (!strcmp(c.op, "link") && c.link >= 0 && c.link < PROFILE_LINKS) {
+        snprintf(profile.link[c.link].url, sizeof profile.link[c.link].url, "%s", c.url);
+        if (!profile.link[c.link].service[0]) snprintf(profile.link[c.link].service, sizeof profile.link[c.link].service, "ссылка");
+        profile_changed();
+    }
+    fill(&d);
+    ui_unlock();
+    ack(c.op, 1);
+    send_state(&d);
+}
+
+void piplink_sample(const char *mood, const char *react, int bat, int chg)
+{
+    static char was_mood[24];
+    static int was_bat = -2, was_chg = -1;
+    char buf[160];
+    (void)react;
+    if (!mood) mood = "";
+    if (strcmp(mood, was_mood)) {
+        snprintf(was_mood, sizeof was_mood, "%s", mood);
+        snprintf(buf, sizeof buf, "{\"v\":1,\"t\":\"event\",\"kind\":\"mood\",\"mood\":\"%s\"}\n", was_mood);
+        ble_nus_send(buf);
+    }
+    if (bat != was_bat || chg != was_chg) {
+        was_bat = bat;
+        was_chg = chg;
+        snprintf(buf, sizeof buf, "{\"v\":1,\"t\":\"event\",\"kind\":\"bat\",\"bat\":%d,\"chg\":%d}\n", bat, chg);
+        ble_nus_send(buf);
+    }
+}

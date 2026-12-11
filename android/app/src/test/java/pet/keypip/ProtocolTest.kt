@@ -1,0 +1,71 @@
+package pet.keypip
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ProtocolTest {
+    @Test fun gadgetbridgeIsNotP1() {
+        assertTrue(Protocol.isGadgetbridge("\u0010GB({\"t\":\"notify\"})"))
+        assertFalse(Protocol.isP1("\u0010GB({\"t\":\"notify\"})"))
+        assertFalse(Protocol.isP1("\u0010setTime(1)"))
+        assertNull(Protocol.opOf("\u0010GB({})"))
+    }
+
+    @Test fun setRoundTrip() {
+        val line = Protocol.set(mapOf("bright" to 40, "click" to 0))
+        val fake = FakePip()
+        val out = fake.feed(line)
+        assertEquals(2, out.size)
+        assertTrue(out[0].contains("\"ok\":1"))
+        val st = Protocol.parseState(out[1])
+        assertEquals(40, st.bright)
+        assertEquals(false, st.click)
+        assertEquals(30, st.power)
+    }
+
+    @Test fun everyScreenCommand() {
+        val fake = FakePip(PipState(snake = 7, mine = 40, maze = 3, bat = 82, chg = true, mood = "happy"))
+        fake.feed(Protocol.op("find"))
+        assertEquals("find", fake.state.react)
+        fake.feed(Protocol.op("pet"))
+        assertEquals("pet", fake.state.react)
+        fake.feed(Protocol.op("open", mapOf("id" to "maze")))
+        assertEquals("maze", fake.state.react)
+        fake.feed(Protocol.weather(295, 800, 40, 298, 288, "Алматы", "ясно"))
+        assertEquals("Алматы", fake.state.loc)
+        fake.feed(Protocol.set(mapOf("theme" to 3, "menu" to 0, "eco" to 1, "chime" to 0, "vol" to 10, "power" to 0, "privacy" to 2)))
+        assertEquals(3, fake.state.theme)
+        assertEquals(0, fake.state.menu)
+        assertTrue(fake.state.eco)
+        assertFalse(fake.state.chime)
+        assertEquals(0, fake.state.power)
+        assertEquals(2, fake.state.privacy)
+        val js = fake.stateJson()
+        assertTrue(js.contains("\"snake\":7"))
+        assertTrue(js.contains("\"mine\":40"))
+        assertTrue(js.contains("\"maze\":3"))
+        assertTrue(js.contains("\"bat\":82"))
+        fake.feed(Protocol.op("reset"))
+        assertEquals(80, fake.state.bright)
+        assertEquals(7, fake.state.snake)
+        assertEquals(1, fake.feed("P1 {not").size)
+        assertTrue(fake.feed("\u0010GB({\"t\":\"weather\"})").isEmpty())
+    }
+
+    @Test fun wmoCodesMatchFirmwareBuckets() {
+        assertEquals(800, wmoToOwm(0))
+        assertEquals(500, wmoToOwm(63))
+        assertEquals(601, wmoToOwm(71))
+        assertEquals(211, wmoToOwm(95))
+    }
+
+    @Test fun disconnectAndDeniedDoNotThrow() {
+        val fake = FakePip()
+        fake.feed("")
+        fake.feed("P1 {\"op\":\"nope\"}")
+        assertEquals(80, fake.state.bright)
+    }
+}

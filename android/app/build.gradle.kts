@@ -1,0 +1,54 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+    id("app.cash.paparazzi")
+}
+
+android {
+    namespace = "pet.keypip"
+    compileSdk = 34
+    defaultConfig {
+        applicationId = "pet.keypip"
+        minSdk = 26
+        targetSdk = 34
+        versionCode = 4
+        versionName = "1.4.0"
+    }
+    signingConfigs {
+        create("rel") {
+            storeFile = file("${rootDir}/pip-debug.keystore")
+            storePassword = "android"
+            keyAlias = "pip"
+            keyPassword = "android"
+        }
+    }
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("rel")
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = "17" }
+    buildFeatures { compose = true }
+    lint {
+        abortOnError = true
+        disable += setOf("HardcodedText", "IconMissingDensityFolder", "MonochromeLauncherIcon")
+    }
+}
+
+dependencies {
+    val bom = platform("androidx.compose:compose-bom:2024.10.01")
+    implementation(bom)
+    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    testImplementation("junit:junit:4.13.2")
+}

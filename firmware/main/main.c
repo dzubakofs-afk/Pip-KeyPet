@@ -114,6 +114,19 @@ int settings_brightness(void) { return bright; }
 void settings_bright(int pct) { bright = pct < 10 ? 10 : pct > 100 ? 100 : pct, bright_changed = true; }
 
 void settings_save(void);
+void settings_factory(void)
+{
+    pip_power(30);
+    settings_bright(80);
+    pip_eco(false);
+    charge_set_enabled(true);
+    shell_set_theme(1);
+    shell_choose_menu(2);
+    phone_set_privacy(1);
+    voice_set_volume(0.7f);
+    shell_set_click(1);
+    settings_save();
+}
 void weather_ui_refresh(void);
 static void kept_score(int v) { (void)v; settings_save(); }
 void settings_save(void)
@@ -130,6 +143,8 @@ void settings_save(void)
     nvs_set_i8(h, "os", (int8_t)phone_os());
     nvs_set_u8(h, "chime", charge_enabled() ? 1 : 0);
     nvs_set_i8(h, "menu", (int8_t)shell_menu_pick());
+    nvs_set_u8(h, "vol", (uint8_t)(voice_volume() * 100.0f + 0.5f));
+    nvs_set_u8(h, "click", (uint8_t)shell_click());
     nvs_set_i16(h, "snake", (int16_t)snake_best());
     nvs_set_i16(h, "mine", (int16_t)mine_best());
     {
@@ -167,6 +182,11 @@ static void settings_load(void)
             size_t wn = sizeof disk;
             esp_err_t er;
             if (nvs_get_u8(h, "chime", &chime) == ESP_OK) charge_load(chime);
+            {
+                uint8_t vol = 70, click = 1;
+                if (nvs_get_u8(h, "vol", &vol) == ESP_OK) voice_set_volume(vol / 100.0f);
+                if (nvs_get_u8(h, "click", &click) == ESP_OK) shell_set_click(click);
+            }
             {
                 int8_t menu = -1;
                 if (nvs_get_i8(h, "menu", &menu) == ESP_OK) shell_menu_load(menu);
@@ -478,7 +498,16 @@ static void sensors_task(void *arg)
         pip_get_info(&in);
         panel_want = pip_display_level();
         bool quiet = pip_eco_on() && !panel_want; /* saving energy: Bluetooth sleeps with the screen */
-        ui_unlock();
+        {
+            bool chg = false;
+            int batp = shell_battery_level(&chg);
+            /* copied out of the lock: the companion hears mood and battery changes */
+            static char mood_copy[24], react_copy[16];
+            snprintf(mood_copy, sizeof mood_copy, "%s", in.mood ? in.mood : "");
+            snprintf(react_copy, sizeof react_copy, "%s", in.reaction ? in.reaction : "");
+            ui_unlock();
+            piplink_sample(mood_copy, react_copy, batp, chg);
+        }
         if (save_pet) { /* NVS stalls; it must not sit inside the UI lock or every frame waits */
             nvs_handle_t h;
             if (nvs_open("keypet", NVS_READWRITE, &h) == ESP_OK) {

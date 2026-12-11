@@ -23,6 +23,9 @@ int shell_menu_style(void);
 int shell_menu_focus(void); /* which item a drag left in the middle: an app index, or 100+ for a honeycomb status cell */
 void shell_menu_items(char *dst, int cap); /* comma-separated ids actually seated in this menu */
 int shell_menu_gaps(void);                 /* 1 when the honeycomb has a hole or two items on one seat */
+void shell_set_click(int on);              /* menu detent click; kept by the host */
+int shell_click(void);
+int app_maze_level(void);                  /* 1..5, the maze's current level (1 when it is closed) */
 bool shell_open(const char *id);                        /* jump straight into an app */
 
 /* ---------- for the apps ---------- */
