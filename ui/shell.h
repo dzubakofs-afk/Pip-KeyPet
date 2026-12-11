@@ -21,6 +21,8 @@ void shell_on_menu(void (*cb)(void));
 void shell_set_theme(int theme);                        /* TH_* from theme.h: restyles the menu and the apps */
 int shell_menu_style(void);
 int shell_menu_focus(void); /* which item a drag left in the middle: an app index, or 100+ for a honeycomb status cell */
+void shell_menu_items(char *dst, int cap); /* comma-separated ids actually seated in this menu */
+int shell_menu_gaps(void);                 /* 1 when the honeycomb has a hole or two items on one seat */
 bool shell_open(const char *id);                        /* jump straight into an app */
 
 /* ---------- for the apps ---------- */

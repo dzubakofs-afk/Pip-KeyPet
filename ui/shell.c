@@ -377,18 +377,25 @@ static void hex_free(void)
     hex_focus_drawn = -2;
 }
 
+static int menu_weather(int i) /* the honeycomb draws this once, as the live cell, not as an app disc too */
+{
+    return i >= 0 && i < app_count && !strcmp(apps[i].id, "weather");
+}
+
 static void hex_bake(void) /* only the icons on screen: eight sizes, no live zoom */
 {
     int i, s, missing = 0;
     for (i = 0; i < 24; i++) {
-        int in = i >= sh.lo && i < sh.lo + sh.n;
+        int in = i >= sh.lo && i < sh.lo + sh.n && !menu_weather(i);
         if (!in) { hex_drop(i); continue; }
         for (s = 0; s < HEX_STEPS; s++)
             if (!hexb[i][s]) missing = 1;
     }
     if (!hex_dirty && !missing) return;
     for (i = sh.lo; i < sh.lo + sh.n && i < 24; i++) {
-        uint32_t col = app_col(i);
+        uint32_t col;
+        if (menu_weather(i)) { hex_drop(i); continue; }
+        col = app_col(i);
         for (s = 0; s < HEX_STEPS; s++) {
             int shade = 110 + s * (146 / (HEX_STEPS - 1)); /* dim at the rim, full colour in the middle */
             if (!hexb[i][s]) {
@@ -671,7 +678,9 @@ static int hex_nearest(int *cell)
         return hex_focus();
     }
     for (i = 0; i < app_count; i++) {
-        float d = hypotf(sh.hx[i] + sh.pan_x, sh.hy[i] + sh.pan_y);
+        float d;
+        if (menu_weather(i)) continue;
+        d = hypotf(sh.hx[i] + sh.pan_x, sh.hy[i] + sh.pan_y);
         if (d < bd) bd = d, best = i, is_cell = 0;
     }
     for (i = 0; i < 1; i++) {
@@ -692,6 +701,97 @@ int shell_menu_focus(void)
         int cell = 0, f = hex_nearest(&cell);
         return cell ? 100 + f : f;
     }
+}
+
+/* axial hex seats, same walk as the menu: seat 0 is the centre */
+static int hex_spiral(float *sx, float *sy, int slots)
+{
+    static const int dirs[6][2] = {{1, 0}, {0, 1}, {-1, 1}, {-1, 0}, {0, -1}, {1, -1}};
+    int n = 0, ring, side, step, q = 0, r = 0;
+    if (slots > 24) slots = 24;
+    if (slots < 1) return 0;
+    sx[n] = sy[n] = 0, n++;
+    for (ring = 1; n < slots; ring++) {
+        q = ring * dirs[4][0], r = ring * dirs[4][1];
+        for (side = 0; side < 6 && n < slots; side++)
+            for (step = 0; step < ring && n < slots; step++, n++) {
+                sx[n] = HEX_SPACING * (q + r * 0.5f), sy[n] = HEX_SPACING * 0.866f * r;
+                q += dirs[side][0], r += dirs[side][1];
+            }
+    }
+    return n;
+}
+
+static void items_add(char *dst, int cap, int *n, const char *id)
+{
+    if (!id) return;
+    if (*n && *n < cap - 1) dst[(*n)++] = ',';
+    while (*id && *n < cap - 1) dst[(*n)++] = *id++;
+    dst[*n] = 0;
+}
+
+void shell_menu_items(char *dst, int cap)
+{
+    int n = 0, i;
+    if (!dst || cap < 2) return;
+    dst[0] = 0;
+    if (sh.group || sh.style != MENU_HONEYCOMB) {
+        for (i = 0; i < sh.n; i++) {
+            int a = sh.lo + i;
+            if (a >= 0 && a < app_total) items_add(dst, cap, &n, apps[a].id);
+        }
+        return;
+    }
+    {
+        float sx[24] = {0}, sy[24] = {0};
+        const char *at[24] = {0}, *extra[24] = {0};
+        int slots = hex_spiral(sx, sy, 24), s;
+        for (i = 0; i < app_count; i++)
+            for (s = 0; s < slots; s++)
+                if (fabsf(sh.hx[i] - sx[s]) < 0.5f && fabsf(sh.hy[i] - sy[s]) < 0.5f) {
+                    if (!at[s]) at[s] = apps[i].id;
+                    else extra[s] = apps[i].id;
+                }
+        for (s = 0; s < slots; s++)
+            if (fabsf(cell_hx[0] - sx[s]) < 0.5f && fabsf(cell_hy[0] - sy[s]) < 0.5f) {
+                if (!at[s]) at[s] = "weather";
+                else extra[s] = "weather";
+            }
+        for (s = 0; s < slots; s++) {
+            if (!at[s]) continue;
+            items_add(dst, cap, &n, at[s]);
+            if (extra[s]) items_add(dst, cap, &n, extra[s]);
+        }
+    }
+}
+
+int shell_menu_gaps(void)
+{
+    float sx[24] = {0}, sy[24] = {0}, px[24] = {0}, py[24] = {0};
+    int seen[24] = {0};
+    int n = 0, i, s, hit;
+    if (sh.group || sh.style != MENU_HONEYCOMB) return 0;
+    hex_spiral(sx, sy, 24);
+    for (i = 0; i < app_count; i++)
+        for (s = 0; s < 24; s++)
+            if (fabsf(sh.hx[i] - sx[s]) < 0.5f && fabsf(sh.hy[i] - sy[s]) < 0.5f) {
+                if (n < 24) px[n] = sh.hx[i], py[n] = sh.hy[i], n++;
+                break;
+            }
+    for (s = 0; s < 24; s++)
+        if (fabsf(cell_hx[0] - sx[s]) < 0.5f && fabsf(cell_hy[0] - sy[s]) < 0.5f) {
+            if (n < 24) px[n] = cell_hx[0], py[n] = cell_hy[0], n++;
+            break;
+        }
+    hex_spiral(sx, sy, n);
+    for (i = 0; i < n; i++) {
+        hit = -1;
+        for (s = 0; s < n; s++)
+            if (fabsf(px[i] - sx[s]) < 0.5f && fabsf(py[i] - sy[s]) < 0.5f) hit = s;
+        if (hit < 0 || seen[hit]) return 1;
+        seen[hit] = 1;
+    }
+    return 0;
 }
 
 static void open_weather_cell(void)
@@ -738,8 +838,10 @@ static void hex_layout(void)
     if (hex_phase == 2) close_u = ease_out((lv_tick_elaps(hex_phase_t)) / 220.0f);
     f = hex_nearest(&is_cell);
     for (i = 0; i < app_count; i++) {
-        float x, y, k = hex_place(i, &x, &y), dist, delay, local, grow, e;
+        float x, y, k, dist, delay, local, grow, e;
         int bucket, side, px, py;
+        if (menu_weather(i)) { lv_obj_add_flag(sh.icons[i], LV_OBJ_FLAG_HIDDEN); continue; }
+        k = hex_place(i, &x, &y);
         dist = hypotf(sh.hx[i], sh.hy[i]) / HEX_R;
         if (dist > 1) dist = 1;
         delay = 0.38f * dist; /* outer cells start later; the whole open is 250 ms */
@@ -879,8 +981,11 @@ static void hex_input(lv_event_code_t code, lv_point_t p)
         int hit = -1, hit_cell = -1;
         float best = 0;
         for (int i = 0; i < app_count; i++) {
-            float x, y, k = hex_place(i, &x, &y);
-            int side = hex_bucket[i] >= 0 ? hex_side[hex_bucket[i]] : HEX_LG;
+            float x, y, k;
+            int side;
+            if (menu_weather(i)) continue;
+            k = hex_place(i, &x, &y);
+            side = hex_bucket[i] >= 0 ? hex_side[hex_bucket[i]] : HEX_LG;
             if (k > best && hypotf(p.x - SCR / 2 - x, p.y - SCR / 2 - y) < side / 2) best = k, hit = i, hit_cell = -1;
         }
         {
@@ -1388,7 +1493,7 @@ void shell_set_menu_style(int style)
     bool list = style == MENU_LIST;
     for (int i = 0; i < app_total; i++) {
         int in = i >= sh.lo && i < sh.lo + sh.n;
-        if (sh.icons[i]) lv_obj_set_flag(sh.icons[i], LV_OBJ_FLAG_HIDDEN, list || !in);
+        if (sh.icons[i]) lv_obj_set_flag(sh.icons[i], LV_OBJ_FLAG_HIDDEN, list || !in || (style == MENU_HONEYCOMB && menu_weather(i)));
         lv_obj_set_flag(sh.rows[i], LV_OBJ_FLAG_HIDDEN, !list || !in);
     }
     lv_obj_set_flag(sh.marker, LV_OBJ_FLAG_HIDDEN, !list);
@@ -1713,28 +1818,23 @@ void shell_create(void)
     sh.menu_scr = lv_obj_create(NULL);
     lv_obj_remove_flag(sh.menu_scr, LV_OBJ_FLAG_SCROLLABLE);
     /* 150 px discs wait until the carousel or a phone screen asks; the list and the face do not keep them */
-    /* honeycomb: clock stays in the middle. Weather takes the last seat of the first ring,
-       so the old neighbour of the clock (care) does not move. */
-    static const int dirs[6][2] = {{1, 0}, {0, 1}, {-1, 1}, {-1, 0}, {0, -1}, {1, -1}}; /* axial hex steps */
+    /* Clock stays in the middle. The live weather cell keeps the last seat of the first ring
+       (so care, the old neighbour, does not move) and stands in for the weather app, which is
+       not given a second disc. Later apps close up, so that seat is not a hole. */
     float sx[24] = {0}, sy[24] = {0};
-    int n = 0, q = 0, r = 0, slots = app_count + 1;
-    if (slots > 24) slots = 24;
-    sx[n] = sy[n] = 0, n++;
-    for (int ring = 1; n < slots; ring++) {
-        q = ring * dirs[4][0], r = ring * dirs[4][1];
-        for (int side = 0; side < 6 && n < slots; side++)
-            for (int step = 0; step < ring && n < slots; step++, n++) {
-                sx[n] = HEX_SPACING * (q + r * 0.5f), sy[n] = HEX_SPACING * 0.866f * r;
-                q += dirs[side][0], r += dirs[side][1];
-            }
-    }
+    int slots = app_count > 24 ? 24 : app_count, place = 0;
+    hex_spiral(sx, sy, slots);
     for (int i = 0; i < app_count; i++) {
-        int slot = i < 5 ? i : i + 1;
+        int slot;
+        if (menu_weather(i)) { sh.hx[i] = 10000; sh.hy[i] = 10000; continue; }
+        slot = place < 5 ? place : place + 1;
         sh.hx[i] = sx[slot], sh.hy[i] = sy[slot];
+        place++;
     }
     cell_hx[0] = sx[5], cell_hy[0] = sy[5];
     sh.min_x = sh.min_y = 1e9f, sh.max_x = sh.max_y = -1e9f;
     for (int i = 0; i < app_count; i++) {
+        if (menu_weather(i)) continue;
         sh.min_x = fminf(sh.min_x, sh.hx[i]), sh.max_x = fmaxf(sh.max_x, sh.hx[i]);
         sh.min_y = fminf(sh.min_y, sh.hy[i]), sh.max_y = fmaxf(sh.max_y, sh.hy[i]);
     }

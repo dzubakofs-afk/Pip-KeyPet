@@ -300,6 +300,26 @@ for style in range(4):
     for app in ("clock", "care", "qr"):
         _, st = run(f"0.02:Y{style} 0.12:o{app} 0.4:B", 0.8)
         ok &= check(f"style {style}: open {app} and leave", st.get("screen") == "menu", st)
+MENU_IDS = ["clock", "care", "qr", "noise", "timer", "stopwatch", "torch", "games", "style",
+            "notify", "music", "camera", "bt", "remote", "weather", "study"]
+GAME_IDS = ["ball", "xo", "eight", "coin", "dice", "maze", "snake", "mine"]
+
+def seated(st):
+    raw = st.get("items") or ""
+    return [x for x in raw.split(",") if x]
+
+def once(name, st, expect, honeycomb):
+    items = seated(st)
+    dup = len(items) != len(set(items))
+    same = sorted(items) == sorted(expect)
+    hole = honeycomb and st.get("gaps") != "0"
+    return check(name, same and not dup and not hole, {"n": len(items), "items": items, "gaps": st.get("gaps")})
+
+for style, label in ((0, "honeycomb"), (1, "carousel"), (2, "list"), (3, "ring")):
+    _, st = run(f"0.05:Y{style} 0.3:P", 1.3)
+    ok &= once(f"{label}: each menu item once", st, MENU_IDS, style == 0)
+    _, st = run(f"0.05:Y{style} 0.3:ogames", 1.3)
+    ok &= once(f"{label} games: each game once", st, GAME_IDS, False)
 _, st = run("0.3:ostyle 0.9:d233,322 1.05:u", 1.6, "style-row")
 ok &= check("Стиль: one tap from the list reaches the ring", st.get("screen") == "style" and st.get("menu") == "3", st)
 _, st = run("0.3:ostyle 0.9:d233,322 1.05:u 1.3:B", 1.9, "style-back")
