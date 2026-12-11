@@ -20,6 +20,7 @@ int shell_menu_pick(void);                              /* -1 until they choose 
 void shell_on_menu(void (*cb)(void));
 void shell_set_theme(int theme);                        /* TH_* from theme.h: restyles the menu and the apps */
 int shell_menu_style(void);
+int shell_menu_focus(void); /* which item a drag left in the middle: an app index, or 100+ for a honeycomb status cell */
 bool shell_open(const char *id);                        /* jump straight into an app */
 
 /* ---------- for the apps ---------- */

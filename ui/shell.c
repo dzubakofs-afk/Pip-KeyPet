@@ -31,7 +31,7 @@ LV_FONT_DECLARE(font_bat_18)
 
 static struct {
     lv_obj_t *pip_scr, *menu_scr, *app_scr, *name, *hint;
-    lv_obj_t *icons[24], *rows[24], *marker;
+    lv_obj_t *icons[24], *rows[24], *marker, *stat[2]; /* weather and battery cells in the honeycomb */
     lv_obj_t *bat, *bat_body, *bat_fill, *bat_nub, *bat_pct, *bat_bolt; /* charge at the top of the menu */
     bool updating;            /* shell_updating(): the screen stays lit until the reset */
     lv_obj_t *lens, *lens_rows[24], *lens_cursor, *chrome, *head, *scroll; /* the list's plate; the terminal's header and scroll cells */
@@ -100,12 +100,20 @@ lv_draw_buf_t *shell_icon(int icon)
 int64_t shell_local_time(void) { return sh.now + (int64_t)sh.tz * 60; }
 
 static struct { int pct; bool charging; } bat = {-1, false};
+static int bat_cell_shown; /* honeycomb: the battery cell is on the glass, so the top chip hides */
 static void list_layout(void);
+static void bat_chip_sync(void)
+{
+    int hide;
+    if (!sh.bat) return;
+    /* the ring has no room for the chip; in the honeycomb the cell replaces it while that cell is on screen */
+    hide = bat.pct < 0 || sh.style == MENU_RING || (sh.style == MENU_HONEYCOMB && !sh.group && bat_cell_shown);
+    lv_obj_set_flag(sh.bat, LV_OBJ_FLAG_HIDDEN, hide);
+}
 static void bat_show(void)
 {
     if (!sh.bat) return;
-    lv_obj_set_flag(sh.bat, LV_OBJ_FLAG_HIDDEN, bat.pct < 0);
-    if (bat.pct < 0) return;
+    if (bat.pct < 0) { bat_chip_sync(); return; }
     int pct = bat.pct > 100 ? 100 : bat.pct;
     uint32_t c = pct < 20 ? 0xFF453A : pct < 50 ? 0xFF9F0A : 0x34C759;
     lv_obj_set_width(sh.bat_fill, pct <= 0 ? 0 : 2 + (BAT_INNER_W - 2) * pct / 100);
@@ -116,7 +124,8 @@ static void bat_show(void)
     /* three digits sit in the middle; the bolt keeps the right edge while charging */
     lv_obj_align(sh.bat_pct, LV_ALIGN_CENTER, bat.charging ? -7 : 0, 0);
     lv_obj_set_flag(sh.bat_bolt, LV_OBJ_FLAG_HIDDEN, !bat.charging);
-    lv_obj_move_foreground(sh.bat);
+    bat_chip_sync();
+    if (!lv_obj_has_flag(sh.bat, LV_OBJ_FLAG_HIDDEN)) lv_obj_move_foreground(sh.bat);
     if (TH_TERMINAL && sh.style == MENU_LIST && sh.head) list_layout(); /* the header line names the same charge */
 }
 void shell_battery(int percent, bool charging)
@@ -149,6 +158,7 @@ const char *shell_where(void)
 }
 
 static void open_app(int i);
+static int list_middle(void);
 static void group_leave(void);
 
 /* The list wheel's detent. Once per new item, and not faster than the click itself,
@@ -179,6 +189,7 @@ static int car_middle(void)
     return ((int)roundf(sh.pos) % n + n) % n;
 }
 static void raise_bat(void); /* the charge chip stays above every disc */
+static void lift_end(lv_obj_t **seq, float *key, int n); /* key ascending: small at the back; then the name, then the chip */
 
 static void car_layout(void)
 {
@@ -210,7 +221,17 @@ static void car_layout(void)
     lv_label_set_text(sh.name, th_label(apps[sh.lo + car_middle()].name));
     lv_obj_set_style_opa(sh.name, (lv_opa_t)(255 * fmaxf(0, 1 - 2.5f * fabsf(sh.pos - roundf(sh.pos)))), 0);
     menu_detent(car_middle());
-    raise_bat();
+    {
+        lv_obj_t *seq[24];
+        float key[24];
+        int m = 0, i;
+        for (i = 0; i < app_total && i < 24; i++) {
+            if (!sh.icons[i] || lv_obj_has_flag(sh.icons[i], LV_OBJ_FLAG_HIDDEN)) continue;
+            key[m] = fabsf(wrap((float)(i - sh.lo) - sh.pos)); /* far icons first, the big middle one last */
+            seq[m++] = sh.icons[i];
+        }
+        lift_end(seq, key, m);
+    }
 }
 
 static void layout(void);
@@ -276,6 +297,10 @@ static void car_input(lv_event_code_t code, lv_point_t p)
 static const int hex_side[HEX_STEPS] = {36, 48, 60, 72, 84, 96, 108, 120};
 static lv_draw_buf_t *hexb[24][HEX_STEPS];
 static int8_t hex_bucket[24];
+static float cell_hx[2], cell_hy[2]; /* weather, then battery: two extra cells in the first ring */
+static lv_draw_buf_t *cellb[2][HEX_STEPS];
+static int8_t cell_bucket[2] = {-1, -1};
+static int cell_baked = -2;
 static int hex_focus_drawn = -2;
 static int hex_phase; /* 0 idle, 1 open, 2 close, 3 pop the tapped cell, 4 ease the pan to centre */
 static int hex_after, hex_after_app, hex_pop, hex_leaving, hex_moved;
@@ -288,6 +313,34 @@ static void raise_bat(void)
     if (!sh.bat || lv_obj_has_flag(sh.bat, LV_OBJ_FLAG_HIDDEN)) return;
     p = lv_obj_get_parent(sh.bat);
     if (p && lv_obj_get_child(p, -1) != sh.bat) lv_obj_move_foreground(sh.bat);
+}
+
+static void lift_end(lv_obj_t **seq, float *key, int n)
+{
+    static lv_obj_t *prev[40];
+    static int pn = -1;
+    int i, j, same;
+    if (n > 40) n = 40;
+    if (key) {
+        for (i = 1; i < n; i++) { /* stable: equal keys keep their order, so a later cell stays above an icon of the same size */
+            lv_obj_t *oo = seq[i];
+            float k = key[i];
+            for (j = i; j > 0 && key[j - 1] > k; j--) seq[j] = seq[j - 1], key[j] = key[j - 1];
+            seq[j] = oo, key[j] = k;
+        }
+    }
+    same = n == pn;
+    for (i = 0; same && i < n; i++)
+        if (seq[i] != prev[i]) same = 0;
+    if (!same) {
+        for (i = 0; i < n; i++)
+            if (seq[i]) lv_obj_move_foreground(seq[i]);
+        for (i = 0; i < n; i++) prev[i] = seq[i];
+        pn = n;
+    }
+    if (sh.name && !lv_obj_has_flag(sh.name, LV_OBJ_FLAG_HIDDEN)) lv_obj_move_foreground(sh.name);
+    if (sh.hint && !lv_obj_has_flag(sh.hint, LV_OBJ_FLAG_HIDDEN)) lv_obj_move_foreground(sh.hint);
+    raise_bat();
 }
 
 static void icon_unsr(const void *src)
@@ -306,10 +359,23 @@ static void hex_drop(int i)
     hex_bucket[i] = -1;
 }
 
+static void cell_free(void)
+{
+    int c, s;
+    for (c = 0; c < 2; c++) {
+        for (s = 0; s < HEX_STEPS; s++)
+            if (cellb[c][s]) icon_unsr(cellb[c][s]), lv_draw_buf_destroy(cellb[c][s]), cellb[c][s] = NULL;
+        cell_bucket[c] = -1;
+        if (sh.stat[c]) lv_obj_add_flag(sh.stat[c], LV_OBJ_FLAG_HIDDEN);
+    }
+    cell_baked = -2;
+}
+
 static void hex_free(void)
 {
     int i;
     for (i = 0; i < 24; i++) hex_drop(i);
+    cell_free();
     hex_dirty = true;
     hex_focus_drawn = -2;
 }
@@ -342,15 +408,16 @@ static void hex_bake(void) /* only the icons on screen: eight sizes, no live zoo
     hex_focus_drawn = -2;
 }
 
-/* where icon i is on screen (centre, relative to the screen centre) and how big, after the fisheye */
-static float hex_place(int i, float *x, float *y)
+/* where a honeycomb point is on screen (centre, relative to the screen centre) and how big, after the fisheye */
+static float place_xy(float hx, float hy, float *x, float *y)
 {
-    float px = sh.hx[i] + sh.pan_x, py = sh.hy[i] + sh.pan_y, d = hypotf(px, py), t = d / HEX_R;
+    float px = hx + sh.pan_x, py = hy + sh.pan_y, d = hypotf(px, py), t = d / HEX_R;
     float edge = fmaxf(0, t - 0.5f);
-    float pull = 1 - 0.22f * edge;          /* the rim pulls icons in, packing them tighter */
+    float pull = 1 - 0.22f * edge; /* the rim pulls icons in, packing them tighter */
     *x = px * pull, *y = py * pull;
     return fmaxf(0, 1 - edge * 0.9f); /* full size in the middle, small at the rim, gone past it */
 }
+static float hex_place(int i, float *x, float *y) { return place_xy(sh.hx[i], sh.hy[i], x, y); }
 
 static int hex_bucket_of(float k)
 {
@@ -444,7 +511,19 @@ static void hex_games_layout(void)
         lv_obj_set_style_opa(sh.name, LV_OPA_COVER, 0);
         hex_focus_drawn = f;
     }
-    raise_bat();
+    {
+        lv_obj_t *seq[16];
+        float key[16];
+        int m = 0, i;
+        for (i = 0; i < sh.n && m < 16; i++) {
+            float x, y;
+            if (!sh.icons[sh.lo + i]) continue;
+            games_xy(i, sh.n, &x, &y);
+            key[m] = y; /* lower on the glass in front of the ones above it */
+            seq[m++] = sh.icons[sh.lo + i];
+        }
+        lift_end(seq, key, m);
+    }
 }
 
 static float ease_out(float t)
@@ -472,15 +551,241 @@ static void hex_anim_open(void)
     sh.vx = sh.vy = 0;
 }
 
+/* Digits from font_bat_18 (0-9 only) stamped into a disc. minus: a bar left of the number. bolt: a plus on the right. */
+static void stamp_digits(uint8_t *buf, int stride, int side, const char *text, int oy, uint32_t rgb, int minus, int bolt)
+{
+    static lv_obj_t *pen;
+    static lv_draw_buf_t *a8;
+    const lv_font_t *font = &font_bat_18;
+    lv_point_t sz;
+    int cstride, x, y, ox, r, g, b, as;
+    uint16_t col, *px;
+    uint8_t *al;
+    if (!text || !text[0] || side < 48) return;
+    lv_text_get_size(&sz, text, font, 0, 0, 120, LV_TEXT_FLAG_NONE);
+    if (sz.x <= 0 || sz.x > side - 8 || sz.y > side - 4) return;
+    if (!a8) a8 = lv_draw_buf_create(120, 32, LV_COLOR_FORMAT_A8, 0);
+    if (!a8) return;
+    if (!pen && sh.menu_scr) pen = lv_canvas_create(sh.menu_scr), lv_obj_add_flag(pen, LV_OBJ_FLAG_HIDDEN);
+    if (!pen) return;
+    lv_draw_buf_clear(a8, NULL);
+    lv_canvas_set_draw_buf(pen, a8);
+    {
+        lv_layer_t layer;
+        lv_draw_label_dsc_t dsc;
+        lv_area_t area;
+        lv_canvas_init_layer(pen, &layer);
+        lv_draw_label_dsc_init(&dsc);
+        dsc.font = font, dsc.text = text, dsc.color = lv_color_white();
+        area = (lv_area_t){0, 0, sz.x + 2, sz.y + 2};
+        lv_draw_label(&layer, &dsc, &area);
+        lv_canvas_finish_layer(pen, &layer);
+    }
+    cstride = stride / 2;
+    r = (rgb >> 16) & 255, g = (rgb >> 8) & 255, b = rgb & 255;
+    col = (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+    ox = (side - sz.x) / 2;
+    if (oy < 0) oy = (side - sz.y) / 2;
+    px = (uint16_t *)buf;
+    al = buf + (size_t)stride * side;
+    as = (int)a8->header.stride;
+    for (y = 0; y < sz.y && oy + y < side; y++) {
+        if (oy + y < 0) continue;
+        for (x = 0; x < sz.x && ox + x < side; x++) {
+            if (ox + x < 0) continue;
+            if (a8->data[y * as + x] < 40) continue;
+            if (!al[(oy + y) * cstride + (ox + x)]) continue;
+            px[(oy + y) * cstride + (ox + x)] = col;
+        }
+    }
+    if (minus && ox > 6 && oy + sz.y / 2 < side) {
+        int my = oy + sz.y / 2, mx;
+        for (my = oy + sz.y / 2 - 1; my <= oy + sz.y / 2; my++)
+            for (mx = ox - 7; mx < ox - 2 && mx >= 0; mx++)
+                if (my >= 0 && my < side && al[my * cstride + mx]) px[my * cstride + mx] = col;
+    }
+    if (bolt) {
+        uint16_t yel = (uint16_t)(((0xF8) << 8) | ((0xE0 & 0xFC) << 3) | (0x40 >> 3));
+        int bx0 = ox + sz.x + 2, by0 = oy + sz.y / 2 - 4, k, t;
+        for (k = 0; k < 9; k++)
+            for (t = -1; t <= 1; t++) {
+                int xx = bx0 + k, yy = by0 + 4 + t;
+                if (xx >= 0 && yy >= 0 && xx < side && yy < side && al[yy * cstride + xx]) px[yy * cstride + xx] = yel;
+                xx = bx0 + 4 + t, yy = by0 + k;
+                if (xx >= 0 && yy >= 0 && xx < side && yy < side && al[yy * cstride + xx]) px[yy * cstride + xx] = yel;
+            }
+    }
+}
+
+static void fill_disc(uint8_t *buf, int stride, int side, uint32_t color, int shade)
+{
+    int cr, cg, cb, x, y, cstride = stride / 2;
+    float rad = side * 0.5f - 1.f;
+    uint16_t *px;
+    uint8_t *al;
+    uint16_t col;
+    if (shade < 0) shade = 0;
+    if (shade > 256) shade = 256;
+    cr = ((color >> 16) & 255) * shade / 256;
+    cg = ((color >> 8) & 255) * shade / 256;
+    cb = (color & 255) * shade / 256;
+    col = (uint16_t)(((cr & 0xF8) << 8) | ((cg & 0xFC) << 3) | (cb >> 3));
+    memset(buf, 0, (size_t)stride * side + (size_t)cstride * side);
+    px = (uint16_t *)buf;
+    al = buf + (size_t)stride * side;
+    for (y = 0; y < side; y++) {
+        float dy = y + 0.5f - side * 0.5f;
+        for (x = 0; x < side; x++) {
+            float dx = x + 0.5f - side * 0.5f, edge = rad - hypotf(dx, dy);
+            int a = edge >= 1.f ? 255 : edge <= 0.f ? 0 : (int)(edge * 255.f + 0.5f);
+            if (a) px[y * cstride + x] = col;
+            al[y * cstride + x] = (uint8_t)a;
+        }
+    }
+}
+
+static int cell_signature(void)
+{
+    const weather_disk_t *w = weather_get();
+    int temp = weather_has() && w ? w->temp_c : -500;
+    return theme_index() * 1000003 + (weather_has() ? weather_kind() + 1 : 0) * 4000 + (temp + 400) + (weather_stale() ? 8000 : 0) +
+           bat.pct * 16 + (bat.charging ? 7 : 0);
+}
+
+static void cell_bake(void)
+{
+    int sig = cell_signature(), c, s;
+    if (sig == cell_baked) return;
+    for (c = 0; c < 2; c++)
+        for (s = 0; s < HEX_STEPS; s++) {
+            int side = hex_side[s], shade = 110 + s * (146 / (HEX_STEPS - 1));
+            lv_draw_buf_t *b = cellb[c][s];
+            char digits[8];
+            if (!b) b = cellb[c][s] = lv_draw_buf_create(side, side, LV_COLOR_FORMAT_RGB565A8, 0);
+            if (!b) continue;
+            if (c == 0) {
+                doodle_icon_565a8(ICON_WEATHER, 0x5AC8FA, shade, b->data, (int)b->header.stride, side);
+                if (weather_has() && side >= 64) {
+                    int temp = weather_get()->temp_c, v = temp < 0 ? -temp : temp;
+                    lv_snprintf(digits, sizeof digits, "%d", v > 99 ? 99 : v);
+                    stamp_digits(b->data, (int)b->header.stride, side, digits, side - 24, 0xFFFFFF, temp < 0, 0);
+                }
+            } else {
+                int pct = bat.pct < 0 ? 0 : bat.pct > 100 ? 100 : bat.pct;
+                uint32_t col = bat.pct < 0 ? 0x8E8E93 : pct < 20 ? 0xFF453A : pct < 50 ? 0xFF9F0A : 0x34C759;
+                fill_disc(b->data, (int)b->header.stride, side, col, shade);
+                if (bat.pct >= 0 && side >= 48) {
+                    lv_snprintf(digits, sizeof digits, "%d", pct);
+                    stamp_digits(b->data, (int)b->header.stride, side, digits, -1, 0xFFFFFF, 0, bat.charging && side >= 64);
+                }
+            }
+        }
+    cell_bucket[0] = cell_bucket[1] = -1; /* the pictures changed: bind them again */
+    cell_baked = sig;
+}
+
+static void cell_show(int c, int bucket, int px, int py)
+{
+    lv_obj_t *img = sh.stat[c];
+    int side;
+    if (!img || bucket < 0 || !cellb[c][bucket]) return;
+    side = hex_side[bucket];
+    if (lv_obj_has_flag(img, LV_OBJ_FLAG_HIDDEN)) lv_obj_remove_flag(img, LV_OBJ_FLAG_HIDDEN);
+    if (cell_bucket[c] != bucket) {
+        cell_bucket[c] = (int8_t)bucket;
+        lv_image_set_src(img, cellb[c][bucket]);
+        lv_obj_set_size(img, side, side);
+        lv_image_set_pivot(img, side / 2, side / 2);
+        lv_image_set_scale(img, 256);
+        lv_obj_set_style_opa(img, LV_OPA_COVER, 0);
+    }
+    if (lv_obj_get_x(img) != px || lv_obj_get_y(img) != py) lv_obj_set_pos(img, px, py);
+}
+
+/* 0 = an app (return value is its index), 1 = a status cell (0 weather, 1 battery) */
+static int hex_nearest(int *cell)
+{
+    int best = 0, i, is_cell = 0;
+    float bd = 1e9f;
+    if (sh.group) {
+        *cell = 0;
+        return hex_focus();
+    }
+    for (i = 0; i < app_count; i++) {
+        float d = hypotf(sh.hx[i] + sh.pan_x, sh.hy[i] + sh.pan_y);
+        if (d < bd) bd = d, best = i, is_cell = 0;
+    }
+    for (i = 0; i < 2; i++) {
+        float d = hypotf(cell_hx[i] + sh.pan_x, cell_hy[i] + sh.pan_y);
+        if (d < bd) bd = d, best = i, is_cell = 1;
+    }
+    *cell = is_cell;
+    return best;
+}
+
+int shell_menu_focus(void)
+{
+    if (sh.style == MENU_RING) return ring_focus(sh.pos, sh.n > 0 ? sh.n : 1);
+    if (sh.style == MENU_CAROUSEL) return car_middle();
+    if (sh.style == MENU_LIST) return list_middle();
+    if (sh.group) return hex_focus();
+    {
+        int cell = 0, f = hex_nearest(&cell);
+        return cell ? 100 + f : f;
+    }
+}
+
+static void open_weather_cell(void)
+{
+    int i;
+    for (i = 0; i < app_count; i++)
+        if (!strcmp(apps[i].id, "weather")) { open_app(i); return; }
+}
+
+static void cell_place_one(int c, float open_u, float close_u)
+{
+    float x, y, k, dist, delay, local, grow, e;
+    int bucket, side, px, py;
+    if (!sh.stat[c]) return;
+    dist = hypotf(cell_hx[c], cell_hy[c]) / HEX_R;
+    if (dist > 1) dist = 1;
+    delay = 0.38f * dist;
+    local = delay >= 1 ? 1 : (open_u - delay) / (1 - delay);
+    grow = ease_out(local);
+    if (hex_phase == 2) grow = 1 - close_u;
+    e = grow;
+    k = place_xy(cell_hx[c], cell_hy[c], &x, &y);
+    x *= e, y *= e, k *= e;
+    if (k < 0.08f) {
+        lv_obj_add_flag(sh.stat[c], LV_OBJ_FLAG_HIDDEN);
+        if (c == 1) bat_cell_shown = 0;
+        return;
+    }
+    bucket = hex_bucket_of(k);
+    side = hex_side[bucket];
+    px = (int)(SCR / 2 + x - side / 2);
+    py = (int)(SCR / 2 + y - side / 2);
+    cell_show(c, bucket, px, py);
+    if (c == 1) bat_cell_shown = 1;
+}
+
 static void hex_layout(void)
 {
-    int i, f;
+    int i, f, is_cell = 0;
     float open_u = 1, close_u = 0;
-    if (sh.group) { hex_games_layout(); return; }
+    if (sh.group) {
+        bat_cell_shown = 0;
+        if (sh.stat[0]) lv_obj_add_flag(sh.stat[0], LV_OBJ_FLAG_HIDDEN);
+        if (sh.stat[1]) lv_obj_add_flag(sh.stat[1], LV_OBJ_FLAG_HIDDEN);
+        bat_chip_sync();
+        hex_games_layout();
+        return;
+    }
     hex_bake();
+    cell_bake();
     if (hex_phase == 1) open_u = ease_out((lv_tick_elaps(hex_phase_t)) / 250.0f);
     if (hex_phase == 2) close_u = ease_out((lv_tick_elaps(hex_phase_t)) / 220.0f);
-    f = hex_focus();
+    f = hex_nearest(&is_cell);
     for (i = 0; i < app_count; i++) {
         float x, y, k = hex_place(i, &x, &y), dist, delay, local, grow, e;
         int bucket, side, px, py;
@@ -502,14 +807,35 @@ static void hex_layout(void)
     }
     for (i = app_count; i < app_total && i < 24; i++)
         if (sh.icons[i]) lv_obj_add_flag(sh.icons[i], LV_OBJ_FLAG_HIDDEN);
-    if (f != hex_focus_drawn) {
-        if (sh.icons[f]) lv_obj_move_foreground(sh.icons[f]); /* the centre disc above its neighbours */
-        lv_label_set_text(sh.name, th_label(apps[f].name));
-        lv_obj_set_style_opa(sh.name, LV_OPA_COVER, 0);
-        if (hex_phase == 0 || hex_phase == 4) menu_detent(f);
-        hex_focus_drawn = f;
+    cell_place_one(0, open_u, close_u);
+    cell_place_one(1, open_u, close_u);
+    bat_chip_sync();
+    {
+        int token = is_cell ? 100 + f : f;
+        if (token != hex_focus_drawn) {
+            const char *nm = is_cell ? (f == 0 ? "Погода" : "Заряд") : apps[f].name;
+            lv_label_set_text(sh.name, th_label(nm));
+            lv_obj_set_style_opa(sh.name, LV_OPA_COVER, 0);
+            if (hex_phase == 0 || hex_phase == 4) menu_detent(token);
+            hex_focus_drawn = token;
+        }
     }
-    raise_bat(); /* after the focus raise, so a disc never covers the charge chip */
+    {
+        lv_obj_t *seq[24];
+        float key[24];
+        int m = 0;
+        for (i = 0; i < app_count && m < 22; i++) {
+            if (!sh.icons[i] || lv_obj_has_flag(sh.icons[i], LV_OBJ_FLAG_HIDDEN)) continue;
+            key[m] = (float)(hex_bucket[i] < 0 ? 0 : hex_side[hex_bucket[i]]);
+            seq[m++] = sh.icons[i];
+        }
+        for (i = 0; i < 2 && m < 24; i++) {
+            if (!sh.stat[i] || lv_obj_has_flag(sh.stat[i], LV_OBJ_FLAG_HIDDEN)) continue;
+            key[m] = (float)(cell_bucket[i] < 0 ? 0 : hex_side[cell_bucket[i]]);
+            seq[m++] = sh.stat[i];
+        }
+        lift_end(seq, key, m);
+    }
 }
 
 static void hex_clamp(void)
@@ -584,22 +910,30 @@ static void hex_input(lv_event_code_t code, lv_point_t p)
         hex_moved = 1; /* the 33 ms timer draws; a touch sample does not */
     } else if (code == LV_EVENT_RELEASED) {
         if (abs(dx) > 12 || abs(dy) > 12) {
-            int focus = hex_focus();
+            int is_cell = 0, focus = hex_nearest(&is_cell);
+            float tx = is_cell ? cell_hx[focus] : sh.hx[focus], ty = is_cell ? cell_hy[focus] : sh.hy[focus];
             sh.vx = sh.vy = 0;
             hex_snap_x0 = sh.pan_x, hex_snap_y0 = sh.pan_y;
-            hex_snap_x1 = -sh.hx[focus], hex_snap_y1 = -sh.hy[focus];
+            hex_snap_x1 = -tx, hex_snap_y1 = -ty;
             hex_phase = 4;
             hex_phase_t = lv_tick_get();
             return; /* ease the nearest icon to the middle */
         }
         sh.vx = sh.vy = 0;
-        int hit = -1;
+        int hit = -1, hit_cell = -1;
         float best = 0;
         for (int i = 0; i < app_count; i++) {
             float x, y, k = hex_place(i, &x, &y);
             int side = hex_bucket[i] >= 0 ? hex_side[hex_bucket[i]] : HEX_LG;
-            if (k > best && hypotf(p.x - SCR / 2 - x, p.y - SCR / 2 - y) < side / 2) best = k, hit = i;
+            if (k > best && hypotf(p.x - SCR / 2 - x, p.y - SCR / 2 - y) < side / 2) best = k, hit = i, hit_cell = -1;
         }
+        for (int c = 0; c < 2; c++) {
+            float x, y, k = place_xy(cell_hx[c], cell_hy[c], &x, &y);
+            int side = cell_bucket[c] >= 0 ? hex_side[cell_bucket[c]] : HEX_LG;
+            if (k > best && hypotf(p.x - SCR / 2 - x, p.y - SCR / 2 - y) < side / 2) best = k, hit = -1, hit_cell = c;
+        }
+        if (hit_cell == 0) { open_weather_cell(); return; }
+        if (hit_cell == 1) return; /* no separate battery screen: the cell itself is the reading */
         if (hit >= 0) { /* grow, then open */
             hex_pop = hit;
             hex_after_app = hit;
@@ -753,7 +1087,24 @@ static void list_layout(void)
         if (strcmp(u, lv_label_get_text(sh.head))) lv_label_set_text(sh.head, u); /* also as the battery changes */
     } else lv_obj_add_flag(sh.lens_cursor, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_flag(sh.marker, LV_OBJ_FLAG_HIDDEN, terminal);
-    raise_bat();
+    {
+        lv_obj_t *seq[32];
+        float key[32];
+        int m = 0, i;
+        for (i = 0; i < app_total && i < 24; i++) {
+            float ad;
+            if (!sh.rows[i] || lv_obj_has_flag(sh.rows[i], LV_OBJ_FLAG_HIDDEN)) continue;
+            ad = fabsf((float)(i - sh.lo) - sh.pos);
+            key[m] = -ad; /* the row nearest the plate last, so it covers its neighbours */
+            seq[m++] = sh.rows[i];
+        }
+        lift_end(seq, key, m);
+        /* the plate, the pointer and the terminal chrome stay above every row */
+        if (sh.lens) lv_obj_move_foreground(sh.lens);
+        if (sh.marker && !lv_obj_has_flag(sh.marker, LV_OBJ_FLAG_HIDDEN)) lv_obj_move_foreground(sh.marker);
+        if (sh.chrome && !lv_obj_has_flag(sh.chrome, LV_OBJ_FLAG_HIDDEN)) lv_obj_move_foreground(sh.chrome);
+        raise_bat();
+    }
 }
 
 /* a picker wheel: drag it, flick it and it coasts, slowing down to land exactly on a row */
@@ -931,10 +1282,6 @@ static void ring_style_focus(int n, int focus)
         lv_obj_set_style_text_color(sh.hint, lv_color_hex(th->dim), 0);
         lv_obj_remove_flag(sh.hint, LV_OBJ_FLAG_HIDDEN);
     }
-    if (sh.icons[sh.lo + focus]) lv_obj_move_foreground(sh.icons[sh.lo + focus]); /* large disc above its neighbours */
-    if (sh.name) lv_obj_move_foreground(sh.name);                                 /* centre title stays above every disc */
-    if (sh.hint) lv_obj_move_foreground(sh.hint);
-    raise_bat();
     ring_focus_drawn = focus;
 }
 
@@ -955,13 +1302,42 @@ static void ring_layout(void)
         if (lv_obj_has_flag(img, LV_OBJ_FLAG_HIDDEN)) lv_obj_remove_flag(img, LV_OBJ_FLAG_HIDDEN);
         if (lv_obj_get_x(img) != px || lv_obj_get_y(img) != py) lv_obj_set_pos(img, px, py);
     }
-    raise_bat();
+    {
+        lv_obj_t *seq[24];
+        float key[24];
+        int m = 0;
+        for (i = 0; i < n && sh.lo + i < app_total && m < 24; i++) {
+            int dist = i - focus;
+            if (dist < 0) dist = -dist;
+            if (dist > n / 2) dist = n - dist;
+            if (!sh.icons[sh.lo + i] || lv_obj_has_flag(sh.icons[sh.lo + i], LV_OBJ_FLAG_HIDDEN)) continue;
+            key[m] = -(float)dist; /* nearer the enlarged icon, then the enlarged one itself, in front */
+            seq[m++] = sh.icons[sh.lo + i];
+        }
+        lift_end(seq, key, m);
+    }
+}
+
+/* ring_focus() is 0..n-1. A clockwise drag makes pos negative, so the wrapped index sits almost a full
+   turn away and the snap animation spins back through the icon the finger started on. Stay on the same icon
+   by the representative closest to where the finger actually is. */
+static float pos_near(float pos, int n)
+{
+    int f;
+    float laps;
+    if (n <= 0) return 0;
+    f = ring_focus(pos, n);
+    laps = roundf((pos - (float)f) / (float)n);
+    return (float)f + laps * (float)n;
 }
 
 static void ring_input(lv_event_code_t code, lv_point_t p)
 {
     float dx = p.x - SCR / 2.0f, dy = p.y - SCR / 2.0f, rad = sqrtf(dx * dx + dy * dy);
-    if (code == LV_EVENT_PRESSED) sh.drag_from = sh.pos;
+    if (code == LV_EVENT_PRESSED) {
+        lv_anim_delete(&sh, snap_exec); /* a finger catches a snap that was still running back */
+        sh.drag_from = sh.pos;
+    }
     else if (code == LV_EVENT_PRESSING && rad > 90) {
         float a0 = atan2f(sh.last.x - SCR / 2.0f, -(sh.last.y - SCR / 2.0f));
         float a1 = atan2f(dx, -dy), d = a1 - a0;
@@ -974,7 +1350,7 @@ static void ring_input(lv_event_code_t code, lv_point_t p)
     } else if (code == LV_EVENT_RELEASED) {
         int down = p.y - sh.press.y, side = p.x - sh.press.x;
         if (sh.press.y < 130 && down > 70 && abs(side) < 80) { /* swipe down: out of the games, or back to Pip */
-            snap_to(roundf(sh.pos));
+            snap_to(pos_near(sh.pos, sh.n > 0 ? sh.n : 1));
             if (sh.group) group_leave();
             else shell_home();
             return;
@@ -986,7 +1362,7 @@ static void ring_input(lv_event_code_t code, lv_point_t p)
             int cy = SCR / 2 - ((ring_cos[k] * (RING_R - 30)) >> 10);
             if (rad < 78 || hypotf(p.x - cx, p.y - cy) < 60) { open_app(sh.lo + f); return; }
         }
-        snap_to((float)ring_focus(sh.pos, sh.n));
+        snap_to(pos_near(sh.pos, sh.n > 0 ? sh.n : 1));
     }
 }
 
@@ -998,12 +1374,18 @@ static void layout(void)
     else list_layout();
 }
 
+static int finger; /* a second RELEASED (no new press) must not snap again from a half-played animation */
 static void menu_input(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
     lv_point_t p;
     lv_indev_get_point(lv_indev_active(), &p);
-    if (code == LV_EVENT_PRESSED) sh.press = p, sh.press_tick = lv_tick_get();
+    if (code == LV_EVENT_PRESSED) sh.press = p, sh.press_tick = lv_tick_get(), finger = 1;
+    if (code == LV_EVENT_RELEASED && !finger) {
+        sh.last = p, sh.last_tick = lv_tick_get();
+        return;
+    }
+    if (code == LV_EVENT_RELEASED) finger = 0;
     if (sh.style == MENU_HONEYCOMB) hex_input(code, p);
     else if (sh.style == MENU_CAROUSEL) car_input(code, p);
     else if (sh.style == MENU_RING) ring_input(code, p);
@@ -1057,7 +1439,9 @@ void shell_set_menu_style(int style)
         lv_obj_set_style_text_font(sh.hint, th->small, 0);
         lv_obj_set_style_text_color(sh.hint, lv_color_hex(th->dim), 0);
     }
-    if (sh.bat) lv_obj_set_flag(sh.bat, LV_OBJ_FLAG_HIDDEN, style == MENU_RING);
+    if (style != MENU_HONEYCOMB || sh.group) bat_cell_shown = 0;
+    for (int c = 0; c < 2; c++)
+        if (sh.stat[c]) lv_obj_set_flag(sh.stat[c], LV_OBJ_FLAG_HIDDEN, style != MENU_HONEYCOMB || sh.group);
     if (style == MENU_RING) {
         lv_obj_align(sh.name, LV_ALIGN_CENTER, 0, -18);
         if (sh.hint) lv_obj_align(sh.hint, LV_ALIGN_CENTER, 0, 24);
@@ -1067,6 +1451,7 @@ void shell_set_menu_style(int style)
     menu_detent_arm(style == MENU_RING ? ring_focus(sh.pos, sh.n > 0 ? sh.n : 1)
                     : style == MENU_CAROUSEL ? car_middle() : list_middle());
     layout();
+    bat_chip_sync();
 }
 
 static void chrome_build(void) /* the terminal's header, hints and scroll cells, for what the list shows */
@@ -1308,8 +1693,14 @@ void shell_button(int id)
         if (id == PIP_BTN_PWR) show_menu(LV_SCREEN_LOAD_ANIM_FADE_IN);
         else pip_meet();
     } else if (now == sh.menu_scr) {
-        if (id == PIP_BTN_PWR) open_app(sh.style == MENU_HONEYCOMB ? hex_focus() : sh.style == MENU_LIST ? sh.lo + list_middle()
-                                        : sh.style == MENU_RING ? sh.lo + ring_focus(sh.pos, sh.n) : sh.lo + car_middle());
+        if (id == PIP_BTN_PWR) {
+            if (sh.style == MENU_HONEYCOMB && !sh.group) {
+                int is_cell = 0, f = hex_nearest(&is_cell);
+                if (is_cell) { if (f == 0) open_weather_cell(); }
+                else open_app(f);
+            } else open_app(sh.style == MENU_HONEYCOMB ? hex_focus() : sh.style == MENU_LIST ? sh.lo + list_middle()
+                            : sh.style == MENU_RING ? sh.lo + ring_focus(sh.pos, sh.n) : sh.lo + car_middle());
+        }
         else if (sh.group) group_leave(); /* out of the games first */
         else shell_home();
     } else if (sh.open >= 0) {
@@ -1363,22 +1754,35 @@ void shell_create(void)
     sh.menu_scr = lv_obj_create(NULL);
     lv_obj_remove_flag(sh.menu_scr, LV_OBJ_FLAG_SCROLLABLE);
     /* 150 px discs wait until the carousel or a phone screen asks; the list and the face do not keep them */
-    /* honeycomb: the first app in the middle, the rest spiralling out ring by ring */
+    /* honeycomb: clock stays in the middle. Weather and battery take the last two seats of the first ring,
+       so the old neighbour of the clock (care) does not move. The apps that used to sit there slide outward. */
     static const int dirs[6][2] = {{1, 0}, {0, 1}, {-1, 1}, {-1, 0}, {0, -1}, {1, -1}}; /* axial hex steps */
-    int n = 0, q = 0, r = 0;
-    sh.hx[n] = sh.hy[n] = 0, n++;
-    for (int ring = 1; n < app_count; ring++) {
+    float sx[24], sy[24];
+    int n = 0, q = 0, r = 0, slots = app_count + 2;
+    if (slots > 24) slots = 24;
+    sx[n] = sy[n] = 0, n++;
+    for (int ring = 1; n < slots; ring++) {
         q = ring * dirs[4][0], r = ring * dirs[4][1];
-        for (int side = 0; side < 6 && n < app_count; side++)
-            for (int step = 0; step < ring && n < app_count; step++, n++) {
-                sh.hx[n] = HEX_SPACING * (q + r * 0.5f), sh.hy[n] = HEX_SPACING * 0.866f * r;
+        for (int side = 0; side < 6 && n < slots; side++)
+            for (int step = 0; step < ring && n < slots; step++, n++) {
+                sx[n] = HEX_SPACING * (q + r * 0.5f), sy[n] = HEX_SPACING * 0.866f * r;
                 q += dirs[side][0], r += dirs[side][1];
             }
     }
+    for (int i = 0; i < app_count; i++) {
+        int slot = i < 5 ? i : i + 2;
+        sh.hx[i] = sx[slot], sh.hy[i] = sy[slot];
+    }
+    cell_hx[0] = sx[5], cell_hy[0] = sy[5];
+    cell_hx[1] = sx[6], cell_hy[1] = sy[6];
     sh.min_x = sh.min_y = 1e9f, sh.max_x = sh.max_y = -1e9f;
     for (int i = 0; i < app_count; i++) {
         sh.min_x = fminf(sh.min_x, sh.hx[i]), sh.max_x = fmaxf(sh.max_x, sh.hx[i]);
         sh.min_y = fminf(sh.min_y, sh.hy[i]), sh.max_y = fmaxf(sh.max_y, sh.hy[i]);
+    }
+    for (int c = 0; c < 2; c++) {
+        sh.min_x = fminf(sh.min_x, cell_hx[c]), sh.max_x = fmaxf(sh.max_x, cell_hx[c]);
+        sh.min_y = fminf(sh.min_y, cell_hy[c]), sh.max_y = fmaxf(sh.max_y, cell_hy[c]);
     }
     sh.lo = 0, sh.n = app_count;
     for (int i = 0; i < app_total && i < 24; i++) {
@@ -1388,6 +1792,10 @@ void shell_create(void)
         if (i >= app_count) lv_obj_add_flag(sh.icons[i], LV_OBJ_FLAG_HIDDEN);
         sh.rows[i] = lv_image_create(sh.menu_scr); /* a tinted alpha mask, see rows_build */
         lv_obj_set_style_image_recolor_opa(sh.rows[i], LV_OPA_COVER, 0);
+    }
+    for (int c = 0; c < 2; c++) {
+        sh.stat[c] = lv_image_create(sh.menu_scr);
+        lv_obj_add_flag(sh.stat[c], LV_OBJ_FLAG_HIDDEN);
     }
     sh.lens = lv_obj_create(sh.menu_scr); /* clips its own copy of the rows: whatever passes through reads big */
     lv_obj_remove_style_all(sh.lens);
