@@ -431,6 +431,8 @@ void pip_key(char k)
     if (k == 'm') meet();
 }
 
+void pip_imu_hold(float seconds) { imu_hold(&s.imu, seconds); }
+
 void pip_imu(float ax, float ay, float az, float dt)
 {
     int ev = imu_feed(&s.imu, ax, ay, az, dt);

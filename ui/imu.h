@@ -12,7 +12,12 @@ typedef struct {
     /* internal */
     bool init, above, falling;
     float bx, by, shake_t, down_t, flip_t, fall_t, mag_lp, mag_base, t, last_step;
+    float gx, gy, gz, still_t, hold_t, win_t, peak;
+    int flips, sign;
 } imu_t;
+
+/* Drop the shake window after the sensor changes rate, so the switch itself is not a shake. */
+void imu_hold(imu_t *m, float seconds);
 
 /* a: acceleration in g, device axes: x right, y toward the top of the screen, z out of the screen.
    Returns IMU_* event bits. */
