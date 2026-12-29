@@ -370,6 +370,9 @@ static void cell_free(void)
     cell_baked = -2;
 }
 
+static void hex_free(void);
+void shell_release_menu_art(void) { hex_free(); }
+
 static void hex_free(void)
 {
     int i;

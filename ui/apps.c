@@ -485,24 +485,27 @@ static void qr_render(int i)
 {
     if (i < 0 || i >= 8 || !qr.buf[i] || !qr.buf[i]->data) return; /* a failed PSRAM alloc must not be drawn into */
     if (qr.done >> i & 1) return;
-    qr.done |= (uint8_t)(1 << i);
     const char *text = profile_link(i)->url;
     int brand = profile_brand(text);
     static uint8_t code[qrcodegen_BUFFER_LEN_FOR_VERSION(10)], tmp[qrcodegen_BUFFER_LEN_FOR_VERSION(10)];
     uint32_t *px = (uint32_t *)qr.buf[i]->data, size = qr.size;
+    int stride = (int)(qr.buf[i]->header.stride / 4);
+    if (stride < (int)size) stride = (int)size;
     uint32_t light = TH_TERMINAL ? 0xFF000000 | th->text : 0xFFFFFFFF, dark = TH_TERMINAL ? 0xFF000000 | th->bg : 0xFF000000;
-    for (uint32_t i = 0; i < size * size; i++) px[i] = light;
-    if (!qrcodegen_encodeText(text, tmp, code, qrcodegen_Ecc_HIGH, 1, 10, qrcodegen_Mask_AUTO, true)) return;
+    for (uint32_t y = 0; y < size; y++)
+        for (uint32_t x = 0; x < size; x++) px[y * stride + x] = light;
+    if (!text || !qrcodegen_encodeText(text, tmp, code, qrcodegen_Ecc_HIGH, 1, 10, qrcodegen_Mask_AUTO, true)) return;
+    qr.done |= (uint8_t)(1 << i);
     /* whole pixels per module and a quiet zone: four modules on white, the plate's 10 px edge in the terminal */
     int n = qrcodegen_getSize(code), m = TH_TERMINAL ? (int)(size - 20) / n : (int)size / (n + 4), off = ((int)size - m * n) / 2;
     for (int y = 0; y < n; y++)
         for (int x = 0; x < n; x++)
             if (qrcodegen_getModule(code, x, y))
                 for (int dy = 0; dy < m; dy++)
-                    for (int dx = 0; dx < m; dx++) px[(off + y * m + dy) * size + off + x * m + dx] = dark;
+                    for (int dx = 0; dx < m; dx++) px[(off + y * m + dy) * stride + off + x * m + dx] = dark;
     int logo = (int)(m * n * 0.26f); /* about a quarter of the code: well inside what HIGH can lose */
-    if (brand && TH_TERMINAL) doodle_brand_ink(brand, px, (int)size, ((int)size - logo) / 2, ((int)size - logo) / 2, logo, dark, light);
-    else if (brand) doodle_brand(brand, px, (int)size, ((int)size - logo) / 2, ((int)size - logo) / 2, logo);
+    if (brand && TH_TERMINAL) doodle_brand_ink(brand, px, stride, ((int)size - logo) / 2, ((int)size - logo) / 2, logo, dark, light);
+    else if (brand) doodle_brand(brand, px, stride, ((int)size - logo) / 2, ((int)size - logo) / 2, logo);
 }
 
 static void qr_warm(lv_timer_t *t) /* the others, one a tick, while nobody is swiping yet */
@@ -595,6 +598,10 @@ static void qr_open(lv_obj_t *scr)
     for (int k = 0; k < QR_COUNT && k < 8; k++) {
         if (qr.buf[k] && qr.size != size) lv_draw_buf_destroy(qr.buf[k]), qr.buf[k] = NULL, qr.done = 0;
         if (!qr.buf[k]) qr.buf[k] = lv_draw_buf_create(size, size, LV_COLOR_FORMAT_ARGB8888, 0);
+        if (!qr.buf[k]) { /* honeycomb discs can leave too little room: drop them and try once more */
+            shell_release_menu_art();
+            qr.buf[k] = lv_draw_buf_create(size, size, LV_COLOR_FORMAT_ARGB8888, 0);
+        }
         if (!qr.buf[k]) continue;
     }
     qr.size = size;
@@ -2355,16 +2362,16 @@ const app_t apps[] = {
      .vertical = true, .awake = true},
     /* the games, listed by "games" and not in the menu */
     {.id = "ball", .name = "Шарик", .icon = ICON_GAME, .color = 0x64D2FF, .open = game_open, .close = game_close, .imu = game_imu,
-     .button = game_button, .group = "games"},
-    {.id = "xo", .name = "Крестики-нолики", .icon = ICON_XO, .color = 0xFF375F, .open = xo_open, .close = xo_close, .group = "games"},
+     .button = game_button, .awake = true, .group = "games"},
+    {.id = "xo", .name = "Крестики-нолики", .icon = ICON_XO, .color = 0xFF375F, .open = xo_open, .close = xo_close, .awake = true, .group = "games"},
     {.id = "eight", .name = "Шар-восьмёрка", .icon = ICON_EIGHT, .color = 0x0A84FF, .open = e8_open, .close = e8_close, .imu = e8_imu, .button = e8_button,
-     .group = "games"},
+     .awake = true, .group = "games"},
     {.id = "coin", .name = "Монетка", .icon = ICON_COIN, .color = 0xFFD60A, .open = cn_open, .close = cn_close, .imu = cn_imu, .button = cn_button,
-     .group = "games"},
+     .awake = true, .group = "games"},
     {.id = "dice", .name = "Кубик", .icon = ICON_DICE, .color = 0xFF6A00, .open = dc_open, .close = dc_close, .imu = dc_imu, .button = dc_button,
-     .group = "games"},
+     .awake = true, .group = "games"},
     {.id = "maze", .name = "Лабиринт", .icon = ICON_MAZE, .color = 0x30D158, .open = mz_open, .close = mz_close, .imu = mz_imu, .button = mz_button,
-     .group = "games"},
+     .awake = true, .group = "games"},
     {.id = "snake", .name = "Змейка", .icon = ICON_SNAKE, .color = 0x34C759, .open = snake_open, .close = snake_close,
      .vertical = true, .awake = true, .group = "games"},
     {.id = "mine", .name = "Сапёр", .icon = ICON_MINE, .color = 0xFF9F0A, .open = mine_open_app, .close = mine_close_app,
