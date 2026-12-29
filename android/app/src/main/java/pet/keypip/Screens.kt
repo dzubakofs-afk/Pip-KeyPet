@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Thunderstorm
+import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material.icons.filled.WbSunny
@@ -81,6 +82,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -319,14 +321,38 @@ fun PairScreen(phase: Phase, devices: List<Seen>, log: String, onScan: () -> Uni
             Phase.Connected -> "Пип на связи."
             Phase.Lost -> "Связь пропала. Журнал ниже можно скопировать."
         }
-        CardBox { Text(text, color = Ink, style = MaterialTheme.typography.bodyLarge) }
+        val title = when (phase) {
+            Phase.Off -> "Bluetooth выключен"
+            Phase.Searching -> "Ищем Пипа"
+            Phase.Connecting, Phase.Bonding -> "Подключаемся"
+            Phase.Connected -> "На связи"
+            Phase.Lost -> "Связь пропала"
+            else -> "Нужен доступ"
+        }
+        CardBox {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(56.dp).clip(CircleShape).background(if (phase == Phase.Connected) Good else Acc.copy(alpha = 0.2f)), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.Search, null, tint = if (phase == Phase.Connected) Color.Black else Acc)
+                }
+                Spacer(Modifier.width(16.dp))
+                Column {
+                    Text(title, style = MaterialTheme.typography.titleLarge)
+                    Text(text, color = Dim, modifier = Modifier.padding(top = 4.dp))
+                }
+            }
+        }
         var pending by remember { mutableStateOf<String?>(null) }
         devices.sortedByDescending { it.rssi }.forEach { d ->
             CardBox {
-                Text("${if (d.pip) "Пип · " else ""}${d.name}", color = if (d.pip) Acc else Ink)
-                Text("${d.rssi} дБм  ${d.address}", color = Dim, modifier = Modifier.clickable {
+                Row(Modifier.fillMaxWidth().clickable {
                     if (d.pip) onPick(d.address) else pending = d.address
-                })
+                }, verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(if (d.pip) "Пип" else d.name, style = MaterialTheme.typography.titleMedium, color = if (d.pip) Acc else Ink)
+                        Text(d.address, color = Dim)
+                    }
+                    Text("${d.rssi} дБм", color = Ink, style = MaterialTheme.typography.titleMedium)
+                }
             }
         }
         pending?.let { addr ->
@@ -359,6 +385,7 @@ fun HomeScreen(
     onVol: (Int) -> Unit = {},
     onGames: () -> Unit = {},
     onSleep: () -> Unit = {},
+    onMute: () -> Unit = {},
     onGo: (Dest) -> Unit,
 ) {
     val mood = if (s.react == "pet") "happy" else if (s.react.isNotBlank()) s.react else s.mood
@@ -392,23 +419,30 @@ fun HomeScreen(
             QuickAction(Icons.Filled.Search, "Найти", onFind)
             QuickAction(Icons.Filled.Favorite, "Погладить", onPet)
             QuickAction(Icons.Filled.SportsEsports, "Игры", onGames)
+            QuickAction(if (s.mute) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp, if (s.mute) "Тихо" else "Звук", onMute)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             QuickAction(Icons.Filled.Bedtime, "Сон", onSleep)
         }
         CardBox {
             var bright by remember { mutableFloatStateOf(s.bright.toFloat()) }
             var vol by remember { mutableFloatStateOf(s.vol.toFloat()) }
+            var dragBright by remember { mutableStateOf(false) }
+            var dragVol by remember { mutableStateOf(false) }
+            LaunchedEffect(s.bright) { if (!dragBright) bright = s.bright.toFloat() }
+            LaunchedEffect(s.vol, s.mute) { if (!dragVol) vol = s.vol.toFloat() }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.Brightness6, null, tint = Dim)
                 Spacer(Modifier.width(8.dp))
-                Text("Яркость ${bright.toInt()}%", color = Ink)
+                Text("Яркость ${bright.toInt()} %", color = Ink)
             }
-            PipSlider(bright, 10f..100f, { bright = it }) { onBright(bright.toInt()) }
+            PipSlider(bright, 10f..100f, { dragBright = true; bright = it }) { dragBright = false; onBright(bright.toInt()) }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.VolumeUp, null, tint = Dim)
+                Icon(if (s.mute) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp, null, tint = if (s.mute) Acc else Dim)
                 Spacer(Modifier.width(8.dp))
-                Text("Громкость ${vol.toInt()}%", color = Ink)
+                Text(if (s.mute) "Без звука · громкость ${vol.toInt()} %" else "Громкость ${vol.toInt()} %", color = Ink)
             }
-            PipSlider(vol, 0f..100f, { vol = it }) { onVol(vol.toInt()) }
+            PipSlider(vol, 0f..100f, { dragVol = true; vol = it }) { dragVol = false; onVol(vol.toInt()) }
         }
         if (s.loc.isNotBlank()) CardBox {
             Text(s.loc, style = MaterialTheme.typography.titleMedium)
@@ -479,26 +513,46 @@ fun WeatherScreen(s: PipState, celsius: Boolean, weather: WeatherNow, onUnit: (B
 @Composable
 fun LookScreen(s: PipState, onTheme: (Int) -> Unit, onMenu: (Int) -> Unit, onClick: (Boolean) -> Unit) {
     Screen("Вид") {
-        CardBox {
-            Text("Оформление", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Choice("Приборка", s.theme == 1) { onTheme(1) }
-                Choice("Диагностика", s.theme == 3) { onTheme(3) }
+        Text("Оформление", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            ThemeCard("Приборка", "светлые глаза", s.theme == 1, Modifier.weight(1f)) { onTheme(1) }
+            ThemeCard("Диагностика", "клетки и курсор", s.theme == 3, Modifier.weight(1f)) { onTheme(3) }
+        }
+        Spacer(Modifier.height(16.dp))
+        Text("Меню", style = MaterialTheme.typography.titleMedium)
+        listOf(0 to "Соты", 1 to "Карусель", 2 to "Список", 3 to "Кольцо по краю").chunked(2).forEach { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                row.forEach { (i, name) ->
+                    Column(
+                        Modifier.weight(1f).padding(vertical = 6.dp).clip(RoundedCornerShape(22.dp))
+                            .background(if (s.menu == i) Acc.copy(alpha = 0.16f) else Card)
+                            .clickable { onMenu(i) }.padding(12.dp),
+                    ) {
+                        Text(name, color = if (s.menu == i) Acc else Ink, style = MaterialTheme.typography.titleMedium)
+                        MenuPreview(i)
+                    }
+                }
             }
         }
         CardBox {
-            Text("Меню", style = MaterialTheme.typography.titleMedium)
-            listOf(0 to "Соты", 1 to "Карусель", 2 to "Список", 3 to "Кольцо по краю").forEach { (i, name) ->
-                Choice(name, s.menu == i) { onMenu(i) }
-                MenuPreview(i)
-            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Щелчок прокрутки", color = Ink, modifier = Modifier.weight(1f))
                 Switch(s.click, onClick)
             }
             Text("Порядок иконок задан прошивкой: часы, Пип, QR и дальше по списку.", color = Dim, modifier = Modifier.padding(top = 8.dp))
         }
+    }
+}
+
+@Composable
+private fun ThemeCard(name: String, note: String, on: Boolean, modifier: Modifier, click: () -> Unit) {
+    Column(modifier.clip(RoundedCornerShape(22.dp)).background(if (on) Acc else Card).clickable(onClick = click).padding(16.dp)) {
+        Box(Modifier.fillMaxWidth().height(72.dp).clip(RoundedCornerShape(16.dp)).background(if (on) Color(0xFF2A160E) else Color.Black), contentAlignment = Alignment.Center) {
+            PipFace("happy", Modifier.size(64.dp))
+        }
+        Text(name, color = if (on) Color.Black else Ink, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 10.dp))
+        Text(note, color = if (on) Color.Black else Dim)
     }
 }
 
@@ -578,20 +632,27 @@ fun SettingsScreen(
     onLink: (String) -> Unit,
     onReset: () -> Unit,
     onAbout: () -> Unit = {},
+    onMute: () -> Unit = {},
 ) {
     Screen("Настройки") {
         CardBox {
             Text("Экран", style = MaterialTheme.typography.titleMedium)
             var bright by remember { mutableFloatStateOf(s.bright.toFloat()) }
-            Text("Яркость ${bright.toInt()}%", color = Dim, modifier = Modifier.padding(top = 8.dp))
-            PipSlider(bright, 10f..100f, { bright = it }) { onBright(bright.toInt()) }
+            var dragBright by remember { mutableStateOf(false) }
+            LaunchedEffect(s.bright) { if (!dragBright) bright = s.bright.toFloat() }
+            Text("Яркость ${bright.toInt()} %", color = Dim, modifier = Modifier.padding(top = 8.dp))
+            PipSlider(bright, 10f..100f, { dragBright = true; bright = it }) { dragBright = false; onBright(bright.toInt()) }
             OutlinedButton(onClick = onReset, modifier = Modifier.fillMaxWidth()) { Text("Сбросить настройки экрана") }
         }
         CardBox {
             Text("Звук", style = MaterialTheme.typography.titleMedium)
             var vol by remember { mutableFloatStateOf(s.vol.toFloat()) }
-            Text("Громкость ${vol.toInt()}%", color = Dim, modifier = Modifier.padding(top = 8.dp))
-            PipSlider(vol, 0f..100f, { vol = it }) { onVol(vol.toInt()) }
+            var dragVol by remember { mutableStateOf(false) }
+            LaunchedEffect(s.vol) { if (!dragVol) vol = s.vol.toFloat() }
+            Text(if (s.mute) "Без звука · громкость ${vol.toInt()} %" else "Громкость ${vol.toInt()} %", color = Dim, modifier = Modifier.padding(top = 8.dp))
+            PipSlider(vol, 0f..100f, { dragVol = true; vol = it }) { dragVol = false; onVol(vol.toInt()) }
+            Spacer(Modifier.height(8.dp))
+            AccButton(if (s.mute) "Включить звук Пипа" else "Выключить звук Пипа", onMute)
             SettingSwitch(Icons.Filled.VolumeUp, "Звук зарядки", s.chime, onChime)
         }
         CardBox {
@@ -638,14 +699,46 @@ private fun SettingSwitch(icon: ImageVector, label: String, on: Boolean, change:
 }
 
 @Composable
-fun AboutScreen(s: PipState) {
+fun AboutScreen(s: PipState, phase: Phase = Phase.Connected, weather: WeatherNow = WeatherNow()) {
+    val link = when (phase) {
+        Phase.Connected -> "на связи"
+        Phase.Lost -> "связь пропала"
+        Phase.Off -> "Bluetooth выключен"
+        else -> "подключение"
+    }
+    val up = when {
+        s.up <= 0 -> "нет данных"
+        s.up < 3600 -> "${s.up / 60} мин"
+        else -> "${s.up / 3600} ч ${s.up % 3600 / 60} мин"
+    }
+    val heap = if (s.heap <= 0) "нет данных" else if (s.heap >= 1024) "${s.heap / 1024} КБ" else "${s.heap} байт"
     Screen("О Пипе") {
-        CardBox {
-            Text("Прошивка ${s.fw}", style = MaterialTheme.typography.titleLarge)
-            Text("Свободно во внутренней памяти ${s.heap} байт", color = Dim, modifier = Modifier.padding(top = 8.dp))
-            Text("Последний сброс: ${s.crash.ifBlank { "нет данных" }}", color = Ink, modifier = Modifier.padding(top = 8.dp))
-            Text("Заряд сейчас ${if (s.bat < 0) "—" else "${s.bat}%"}. Поминутный журнал батареи остаётся на панели по кабелю.", color = Dim, modifier = Modifier.padding(top = 8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Tile("Заряд", if (s.bat < 0) "—" else "${s.bat} %", if (s.chg) "идёт зарядка" else "от батареи", Modifier.weight(1f))
+            Tile("Настроение", moodRu(s.mood), "сейчас на Пипе", Modifier.weight(1f))
         }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Tile("Шаги", "${s.steps}", "с прошлого сброса", Modifier.weight(1f))
+            Tile("Связь", link, "Bluetooth", Modifier.weight(1f))
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Tile("Прошивка", s.fw, "на брелоке", Modifier.weight(1f))
+            Tile("В работе", up, "с включения", Modifier.weight(1f))
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Tile("Память", heap, "свободно внутри", Modifier.weight(1f))
+            Tile("Сброс", s.crash.ifBlank { "нет данных" }, "последняя причина", Modifier.weight(1f))
+        }
+        Tile("Погода", weather.city.ifBlank { s.loc.ifBlank { "нет сводки" } }, if (weather.temp == null) "ещё не присылали" else "${weather.temp}°, ${skyName(weather.code)}", Modifier.fillMaxWidth())
+    }
+}
+
+@Composable
+private fun Tile(caption: String, value: String, note: String, modifier: Modifier) {
+    Column(modifier.padding(vertical = 6.dp).clip(RoundedCornerShape(22.dp)).background(Card).padding(16.dp)) {
+        Text(caption, color = Dim, fontSize = 13.sp)
+        Text(value, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 6.dp))
+        Text(note, color = Dim, modifier = Modifier.padding(top = 4.dp))
     }
 }
 

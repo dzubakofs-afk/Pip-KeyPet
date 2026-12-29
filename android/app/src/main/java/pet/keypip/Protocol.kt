@@ -15,12 +15,15 @@ data class PipState(
     val menu: Int = 2,
     val privacy: Int = 1,
     val vol: Int = 70,
+    val mute: Boolean = false,
     val click: Boolean = true,
     val snake: Int = 0,
     val mine: Int = 0,
     val tetris: Int = 0,
     val maze: Int = 1,
     val heap: Int = 0,
+    val steps: Int = 0,
+    val up: Int = 0,
     val crash: String = "",
     val loc: String = "",
     val updated: Long = 0L,
@@ -55,8 +58,9 @@ object Protocol {
             fw = s("fw", "1.6.8"), mood = s("mood", "content"), react = s("react", ""),
             bat = i("bat", -1), chg = i("chg", 0) != 0, bright = i("bright", 80), power = i("power", 30),
             eco = i("eco", 0) != 0, chime = i("chime", 1) != 0, theme = i("theme", 1), menu = i("menu", 2),
-            privacy = i("privacy", 1), vol = i("vol", 70), click = i("click", 1) != 0,
+            privacy = i("privacy", 1), vol = i("vol", 70), mute = i("mute", 0) != 0, click = i("click", 1) != 0,
             snake = i("snake", 0), mine = i("mine", 0), maze = i("maze", 1), tetris = i("tetris", 0), heap = i("heap", 0),
+            steps = i("steps", 0), up = i("up", 0),
             crash = s("crash", ""), loc = s("loc", ""),
         )
     }
@@ -128,6 +132,7 @@ class FakePip(var state: PipState = PipState()) {
                     chime = if (has("chime")) Protocol.intField(line, "chime") != 0 else state.chime,
                     privacy = Protocol.intField(line, "privacy")?.coerceIn(0, 2) ?: state.privacy,
                     vol = Protocol.intField(line, "vol")?.coerceIn(0, 100) ?: state.vol,
+                    mute = if (has("mute")) Protocol.intField(line, "mute") != 0 else if (has("vol")) false else state.mute,
                     click = if (has("click")) Protocol.intField(line, "click") != 0 else state.click,
                 )
                 return true
@@ -152,7 +157,7 @@ class FakePip(var state: PipState = PipState()) {
         return "{\"v\":1,\"t\":\"state\",\"fw\":${q(s.fw)},\"mood\":${q(s.mood)},\"react\":${q(s.react)}," +
             "\"bat\":${s.bat},\"chg\":${if (s.chg) 1 else 0},\"bright\":${s.bright},\"power\":${s.power}," +
             "\"eco\":${if (s.eco) 1 else 0},\"chime\":${if (s.chime) 1 else 0},\"theme\":${s.theme},\"menu\":${s.menu}," +
-            "\"privacy\":${s.privacy},\"vol\":${s.vol},\"click\":${if (s.click) 1 else 0},\"snake\":${s.snake}," +
-            "\"mine\":${s.mine},\"maze\":${s.maze},\"heap\":${s.heap},\"crash\":${q(s.crash)},\"loc\":${q(s.loc)}}"
+            "\"privacy\":${s.privacy},\"vol\":${s.vol},\"mute\":${if (s.mute) 1 else 0},\"click\":${if (s.click) 1 else 0},\"snake\":${s.snake}," +
+            "\"mine\":${s.mine},\"maze\":${s.maze},\"heap\":${s.heap},\"steps\":${s.steps},\"up\":${s.up},\"crash\":${q(s.crash)},\"loc\":${q(s.loc)}}"
     }
 }

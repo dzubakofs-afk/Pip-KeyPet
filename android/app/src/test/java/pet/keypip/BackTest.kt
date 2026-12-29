@@ -51,7 +51,7 @@ class BackTest {
         rule.waitForIdle()
         rule.onNodeWithText("О Пипе").performScrollTo().performClick()
         rule.waitForIdle()
-        rule.onNodeWithText("Прошивка 1.6.8").assertIsDisplayed()
+        rule.onNodeWithText("Прошивка").performScrollTo().assertIsDisplayed()
         rule.onNodeWithContentDescription("назад").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("title-Настройки").performScrollTo().assertIsDisplayed()
