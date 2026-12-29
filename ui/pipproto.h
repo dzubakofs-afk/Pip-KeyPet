@@ -23,7 +23,7 @@ typedef struct {
 
 typedef struct {
     int bright, power, theme, menu, eco, chime, privacy, vol, click;
-    int snake, mine, maze, bat, chg, heap;
+    int snake, mine, maze, tetris, bat, chg, heap;
     char mood[24], react[16], fw[16], crash[64], loc[40];
     int finds, pets;
     char opened[16];

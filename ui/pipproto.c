@@ -104,7 +104,7 @@ void pip_dev_init(pip_dev_t *d)
     d->click = 1;
     d->privacy = 1;
     d->bat = -1;
-    snprintf(d->fw, sizeof d->fw, "1.5.3");
+    snprintf(d->fw, sizeof d->fw, "1.6.0");
     snprintf(d->mood, sizeof d->mood, "content");
     snprintf(d->crash, sizeof d->crash, "питание");
 }
@@ -173,8 +173,8 @@ int pip_dev_json(const pip_dev_t *d, char *dst, size_t n)
     return snprintf(dst, n,
                     "{\"v\":1,\"t\":\"state\",\"fw\":%s,\"mood\":%s,\"react\":%s,\"bat\":%d,\"chg\":%d,"
                     "\"bright\":%d,\"power\":%d,\"eco\":%d,\"chime\":%d,\"theme\":%d,\"menu\":%d,"
-                    "\"privacy\":%d,\"vol\":%d,\"click\":%d,\"snake\":%d,\"mine\":%d,\"maze\":%d,"
+                    "\"privacy\":%d,\"vol\":%d,\"click\":%d,\"snake\":%d,\"mine\":%d,\"maze\":%d,\"tetris\":%d,"
                     "\"heap\":%d,\"crash\":%s,\"loc\":%s}",
                     fw, mood, react, d->bat, d->chg, d->bright, d->power, d->eco, d->chime, d->theme, d->menu,
-                    d->privacy, d->vol, d->click, d->snake, d->mine, d->maze, d->heap, crash, loc);
+                    d->privacy, d->vol, d->click, d->snake, d->mine, d->maze, d->tetris, d->heap, crash, loc);
 }

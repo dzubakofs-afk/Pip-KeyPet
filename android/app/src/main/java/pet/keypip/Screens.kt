@@ -292,6 +292,7 @@ fun GamesScreen(s: PipState, onOpen: (String) -> Unit, onReset: () -> Unit) {
             "ball" to "Шарик", "xo" to "Крестики-нолики", "eight" to "Шар-восьмёрка", "coin" to "Монетка",
             "dice" to "Кубик", "maze" to "Лабиринт · уровень ${s.maze}/5", "snake" to "Змейка · рекорд ${s.snake}",
             "mine" to "Сапёр · рекорд ${s.mine} с",
+            "tetris" to "Тетрис · рекорд ${s.tetris}",
         )
         rows.forEach { (id, name) ->
             Text(name, color = Ink, modifier = Modifier.fillMaxWidth().clickable { onOpen(id) }.padding(vertical = 10.dp))

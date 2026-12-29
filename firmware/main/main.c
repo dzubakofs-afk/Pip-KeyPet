@@ -33,6 +33,7 @@
 #include "charge.h"
 #include "snake.h"
 #include "mine.h"
+#include "tetris.h"
 #include "weather.h"
 #include "crash.h"
 #include "pmureg.h"
@@ -148,6 +149,7 @@ void settings_save(void)
     nvs_set_u8(h, "click", (uint8_t)shell_click());
     nvs_set_i16(h, "snake", (int16_t)snake_best());
     nvs_set_i16(h, "mine", (int16_t)mine_best());
+    nvs_set_i16(h, "tetris", (int16_t)tetris_best());
     {
         weather_disk_t disk;
         if (weather_export(&disk, sizeof disk)) nvs_set_blob(h, "weather", &disk, sizeof disk);
@@ -197,6 +199,9 @@ static void settings_load(void)
             best = 0;
             er = nvs_get_i16(h, "mine", &best);
             if (er == ESP_OK) mine_set_best(best);
+            best = 0;
+            er = nvs_get_i16(h, "tetris", &best);
+            if (er == ESP_OK) tetris_set_best(best);
             if (nvs_get_blob(h, "weather", &disk, &wn) == ESP_OK) weather_import(&disk, (int)wn);
         }
         if (nvs_get_blob(h, "profile", &profile, &n) != ESP_OK || n != sizeof profile) n = 0; /* a size of its own: the defaults stay */
@@ -978,6 +983,7 @@ void app_main(void)
     shell_on_menu(settings_save);
     snake_on_best(kept_score);
     mine_on_best(kept_score);
+    tetris_on_best(kept_score);
     weather_on_save(settings_save);
     weather_on_change(weather_ui_refresh);
     lv_display_add_event_cb(disp, refr_cb, LV_EVENT_REFR_START, NULL);

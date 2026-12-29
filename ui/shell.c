@@ -31,11 +31,11 @@ LV_FONT_DECLARE(font_bat_18)
 
 static struct {
     lv_obj_t *pip_scr, *menu_scr, *app_scr, *name, *hint;
-    lv_obj_t *icons[24], *rows[24], *marker, *stat[1]; /* weather cell in the honeycomb */
+    lv_obj_t *icons[32], *rows[32], *marker, *stat[1]; /* weather cell in the honeycomb */
     lv_obj_t *bat, *bat_body, *bat_fill, *bat_nub, *bat_pct, *bat_bolt; /* charge at the top of the menu */
     bool updating;            /* shell_updating(): the screen stays lit until the reset */
-    lv_obj_t *lens, *lens_rows[24], *lens_cursor, *chrome, *head, *scroll; /* the list's plate; the terminal's header and scroll cells */
-    th_cell_t scroll_cells[24];
+    lv_obj_t *lens, *lens_rows[32], *lens_cursor, *chrome, *head, *scroll; /* the list's plate; the terminal's header and scroll cells */
+    th_cell_t scroll_cells[32];
     int tick_row; /* tick_row: the wheel clicks each time a new row reaches the middle */
     lv_draw_buf_t *sprites[ICON_COUNT];
     int open;  /* app index, -1 = none */
@@ -43,7 +43,7 @@ static struct {
     /* carousel */
     float pos, drag_from, anim_from, anim_to;
     /* honeycomb */
-    float hx[24], hy[24], pan_x, pan_y, vx, vy, min_x, max_x, min_y, max_y;
+    float hx[32], hy[32], pan_x, pan_y, vx, vy, min_x, max_x, min_y, max_y;
     lv_timer_t *glide;
     uint32_t last_empty_tap;
     /* input */
@@ -59,7 +59,7 @@ static struct {
 
 static bool icons_stale = true;
 static bool hex_dirty = true;
-static lv_draw_buf_t *own_disc[24]; /* a second app sharing an icon but not its colour */
+static lv_draw_buf_t *own_disc[32]; /* a second app sharing an icon but not its colour */
 static uint32_t app_col(int i) { return apps[i].color ? apps[i].color : th->accent; }
 static lv_draw_buf_t *sprite_of(int icon)
 {
@@ -77,7 +77,7 @@ static void icons_build(void) /* baked discs: slow, so only when a screen that s
     if (!icons_stale) return;
     icons_stale = false;
     hex_dirty = true;
-    for (i = 0; i < app_total && i < 24; i++) {
+    for (i = 0; i < app_total && i < 32; i++) {
         uint32_t col = app_col(i);
         int clash = 0;
         lv_draw_buf_t *b;
@@ -221,10 +221,10 @@ static void car_layout(void)
     lv_obj_set_style_opa(sh.name, (lv_opa_t)(255 * fmaxf(0, 1 - 2.5f * fabsf(sh.pos - roundf(sh.pos)))), 0);
     menu_detent(car_middle());
     {
-        lv_obj_t *seq[24];
-        float key[24];
+        lv_obj_t *seq[32];
+        float key[32];
         int m = 0, i;
-        for (i = 0; i < app_total && i < 24; i++) {
+        for (i = 0; i < app_total && i < 32; i++) {
             if (!sh.icons[i] || lv_obj_has_flag(sh.icons[i], LV_OBJ_FLAG_HIDDEN)) continue;
             key[m] = fabsf(wrap((float)(i - sh.lo) - sh.pos)); /* far icons first, the big middle one last */
             seq[m++] = sh.icons[i];
@@ -294,8 +294,8 @@ static void car_input(lv_event_code_t code, lv_point_t p)
 #define HEX_STEPS 8
 #define HEX_LG 120 /* the largest baked disc; the games grid uses this one */
 static const int hex_side[HEX_STEPS] = {36, 48, 60, 72, 84, 96, 108, 120};
-static lv_draw_buf_t *hexb[24][HEX_STEPS];
-static int8_t hex_bucket[24];
+static lv_draw_buf_t *hexb[32][HEX_STEPS];
+static int8_t hex_bucket[32];
 static float cell_hx[1], cell_hy[1]; /* weather: one extra cell in the first ring */
 static lv_draw_buf_t *cellb[1][HEX_STEPS];
 static int8_t cell_bucket[1] = {-1};
@@ -346,7 +346,7 @@ static void icon_unsr(const void *src)
 {
     int i;
     if (!src) return;
-    for (i = 0; i < app_total && i < 24; i++)
+    for (i = 0; i < app_total && i < 32; i++)
         if (sh.icons[i] && lv_image_get_src(sh.icons[i]) == src) lv_image_set_src(sh.icons[i], NULL);
 }
 
@@ -376,7 +376,7 @@ void shell_release_menu_art(void) { hex_free(); }
 static void hex_free(void)
 {
     int i;
-    for (i = 0; i < 24; i++) hex_drop(i);
+    for (i = 0; i < 32; i++) hex_drop(i);
     cell_free();
     hex_dirty = true;
     hex_focus_drawn = -2;
@@ -390,14 +390,14 @@ static int menu_weather(int i) /* the honeycomb draws this once, as the live cel
 static void hex_bake(void) /* only the icons on screen: eight sizes, no live zoom */
 {
     int i, s, missing = 0;
-    for (i = 0; i < 24; i++) {
+    for (i = 0; i < 32; i++) {
         int in = i >= sh.lo && i < sh.lo + sh.n && !menu_weather(i);
         if (!in) { hex_drop(i); continue; }
         for (s = 0; s < HEX_STEPS; s++)
             if (!hexb[i][s]) missing = 1;
     }
     if (!hex_dirty && !missing) return;
-    for (i = sh.lo; i < sh.lo + sh.n && i < 24; i++) {
+    for (i = sh.lo; i < sh.lo + sh.n && i < 32; i++) {
         uint32_t col;
         if (menu_weather(i)) { hex_drop(i); continue; }
         col = app_col(i);
@@ -506,7 +506,7 @@ static void hex_games_layout(void)
 {
     int i, f;
     hex_bake();
-    for (i = 0; i < app_total && i < 24; i++) {
+    for (i = 0; i < app_total && i < 32; i++) {
         int k = i - sh.lo;
         float x, y;
         if (!sh.icons[i]) continue;
@@ -714,7 +714,7 @@ static int hex_spiral(float *sx, float *sy, int slots)
 {
     static const int dirs[6][2] = {{1, 0}, {0, 1}, {-1, 1}, {-1, 0}, {0, -1}, {1, -1}};
     int n = 0, ring, side, step, q = 0, r = 0;
-    if (slots > 24) slots = 24;
+    if (slots > 32) slots = 32;
     if (slots < 1) return 0;
     sx[n] = sy[n] = 0, n++;
     for (ring = 1; n < slots; ring++) {
@@ -749,9 +749,9 @@ void shell_menu_items(char *dst, int cap)
         return;
     }
     {
-        float sx[24] = {0}, sy[24] = {0};
-        const char *at[24] = {0}, *extra[24] = {0};
-        int slots = hex_spiral(sx, sy, 24), s;
+        float sx[32] = {0}, sy[32] = {0};
+        const char *at[32] = {0}, *extra[32] = {0};
+        int slots = hex_spiral(sx, sy, 32), s;
         for (i = 0; i < app_count; i++)
             for (s = 0; s < slots; s++)
                 if (fabsf(sh.hx[i] - sx[s]) < 0.5f && fabsf(sh.hy[i] - sy[s]) < 0.5f) {
@@ -773,20 +773,20 @@ void shell_menu_items(char *dst, int cap)
 
 int shell_menu_gaps(void)
 {
-    float sx[24] = {0}, sy[24] = {0}, px[24] = {0}, py[24] = {0};
-    int seen[24] = {0};
+    float sx[32] = {0}, sy[32] = {0}, px[32] = {0}, py[32] = {0};
+    int seen[32] = {0};
     int n = 0, i, s, hit;
     if (sh.group || sh.style != MENU_HONEYCOMB) return 0;
-    hex_spiral(sx, sy, 24);
+    hex_spiral(sx, sy, 32);
     for (i = 0; i < app_count; i++)
-        for (s = 0; s < 24; s++)
+        for (s = 0; s < 32; s++)
             if (fabsf(sh.hx[i] - sx[s]) < 0.5f && fabsf(sh.hy[i] - sy[s]) < 0.5f) {
-                if (n < 24) px[n] = sh.hx[i], py[n] = sh.hy[i], n++;
+                if (n < 32) px[n] = sh.hx[i], py[n] = sh.hy[i], n++;
                 break;
             }
-    for (s = 0; s < 24; s++)
+    for (s = 0; s < 32; s++)
         if (fabsf(cell_hx[0] - sx[s]) < 0.5f && fabsf(cell_hy[0] - sy[s]) < 0.5f) {
-            if (n < 24) px[n] = cell_hx[0], py[n] = cell_hy[0], n++;
+            if (n < 32) px[n] = cell_hx[0], py[n] = cell_hy[0], n++;
             break;
         }
     hex_spiral(sx, sy, n);
@@ -864,7 +864,7 @@ static void hex_layout(void)
         py = (int)(SCR / 2 + y - side / 2);
         hex_show(i, bucket, px, py);
     }
-    for (i = app_count; i < app_total && i < 24; i++)
+    for (i = app_count; i < app_total && i < 32; i++)
         if (sh.icons[i]) lv_obj_add_flag(sh.icons[i], LV_OBJ_FLAG_HIDDEN);
     cell_place_one(0, open_u, close_u);
     {
@@ -878,15 +878,15 @@ static void hex_layout(void)
         }
     }
     {
-        lv_obj_t *seq[24];
-        float key[24];
+        lv_obj_t *seq[32];
+        float key[32];
         int m = 0;
         for (i = 0; i < app_count && m < 22; i++) {
             if (!sh.icons[i] || lv_obj_has_flag(sh.icons[i], LV_OBJ_FLAG_HIDDEN)) continue;
             key[m] = (float)(hex_bucket[i] < 0 ? 0 : hex_side[hex_bucket[i]]);
             seq[m++] = sh.icons[i];
         }
-        for (i = 0; i < 1 && m < 24; i++) {
+        for (i = 0; i < 1 && m < 32; i++) {
             if (!sh.stat[i] || lv_obj_has_flag(sh.stat[i], LV_OBJ_FLAG_HIDDEN)) continue;
             key[m] = (float)(cell_bucket[i] < 0 ? 0 : hex_side[cell_bucket[i]]);
             seq[m++] = sh.stat[i];
@@ -1061,7 +1061,7 @@ static void shrink(const uint8_t *src, int sstride, int w, int h, uint8_t *dst, 
 #define ROW_PX_MIN 20
 #define ROW_PX_MAX 36
 #define ROW_SIZES (ROW_PX_MAX - ROW_PX_MIN + 1)
-static lv_draw_buf_t *row_mask[24][ROW_SIZES];
+static lv_draw_buf_t *row_mask[32][ROW_SIZES];
 
 static void rows_build(void)
 {
@@ -1163,7 +1163,7 @@ static void list_layout(void)
         lv_obj_t *seq[32];
         float key[32];
         int m = 0, i;
-        for (i = 0; i < app_total && i < 24; i++) {
+        for (i = 0; i < app_total && i < 32; i++) {
             float ad;
             if (!sh.rows[i] || lv_obj_has_flag(sh.rows[i], LV_OBJ_FLAG_HIDDEN)) continue;
             ad = fabsf((float)(i - sh.lo) - sh.pos);
@@ -1228,7 +1228,7 @@ static void list_input(lv_event_code_t code, lv_point_t p)
 static int16_t ring_sin[RING_TAB], ring_cos[RING_TAB];
 static int ring_trig_ok, ring_icons_dirty = 1, ring_focus_drawn = -2;
 static uint32_t ring_drew;
-static lv_draw_buf_t *ring_dim[24], *ring_near[24], *ring_hot[24];
+static lv_draw_buf_t *ring_dim[32], *ring_near[32], *ring_hot[32];
 
 static const char *app_hint(const char *id)
 {
@@ -1273,7 +1273,7 @@ static void ring_prepare(void)
 {
     int i;
     ring_trig_init();
-    for (i = 0; i < app_total && i < 24; i++) {
+    for (i = 0; i < app_total && i < 32; i++) {
         uint32_t col = app_col(i);
         int in = i >= sh.lo && i < sh.lo + sh.n;
         if (!in) {
@@ -1296,7 +1296,7 @@ static void ring_prepare(void)
 static void ring_free(void)
 {
     int i;
-    for (i = 0; i < 24; i++) {
+    for (i = 0; i < 32; i++) {
         if (ring_dim[i]) icon_unsr(ring_dim[i]), lv_draw_buf_destroy(ring_dim[i]), ring_dim[i] = NULL;
         if (ring_near[i]) icon_unsr(ring_near[i]), lv_draw_buf_destroy(ring_near[i]), ring_near[i] = NULL;
         if (ring_hot[i]) icon_unsr(ring_hot[i]), lv_draw_buf_destroy(ring_hot[i]), ring_hot[i] = NULL;
@@ -1310,7 +1310,7 @@ static void ring_bind(bool on)
     int i;
     if (!sh.icons[0]) return;
     if (on) ring_prepare();
-    for (i = 0; i < app_total && i < 24; i++) {
+    for (i = 0; i < app_total && i < 32; i++) {
         lv_obj_t *img = sh.icons[i];
         int in;
         if (!img) continue;
@@ -1375,10 +1375,10 @@ static void ring_layout(void)
         if (lv_obj_get_x(img) != px || lv_obj_get_y(img) != py) lv_obj_set_pos(img, px, py);
     }
     {
-        lv_obj_t *seq[24];
-        float key[24];
+        lv_obj_t *seq[32];
+        float key[32];
         int m = 0;
-        for (i = 0; i < n && sh.lo + i < app_total && m < 24; i++) {
+        for (i = 0; i < n && sh.lo + i < app_total && m < 32; i++) {
             int dist = i - focus;
             if (dist < 0) dist = -dist;
             if (dist > n / 2) dist = n - dist;
@@ -1562,7 +1562,7 @@ static void group_leave(void)
     sh.pan_x = sh.pan_y = sh.vx = sh.vy = 0;
     ring_focus_drawn = -2;
     hex_focus_drawn = -2;
-    for (i = 0; i < 24; i++) hex_bucket[i] = -1;
+    for (i = 0; i < 32; i++) hex_bucket[i] = -1;
     chrome_build();
     if (sh.style == MENU_RING) ring_bind(true);
     else if (sh.style != MENU_LIST) ring_bind(false);
@@ -1827,8 +1827,8 @@ void shell_create(void)
     /* Clock stays in the middle. The live weather cell keeps the last seat of the first ring
        (so care, the old neighbour, does not move) and stands in for the weather app, which is
        not given a second disc. Later apps close up, so that seat is not a hole. */
-    float sx[24] = {0}, sy[24] = {0};
-    int slots = app_count > 24 ? 24 : app_count, place = 0;
+    float sx[32] = {0}, sy[32] = {0};
+    int slots = app_count > 32 ? 32 : app_count, place = 0;
     hex_spiral(sx, sy, slots);
     for (int i = 0; i < app_count; i++) {
         int slot;
@@ -1847,7 +1847,7 @@ void shell_create(void)
     sh.min_x = fminf(sh.min_x, cell_hx[0]), sh.max_x = fmaxf(sh.max_x, cell_hx[0]);
     sh.min_y = fminf(sh.min_y, cell_hy[0]), sh.max_y = fmaxf(sh.max_y, cell_hy[0]);
     sh.lo = 0, sh.n = app_count;
-    for (int i = 0; i < app_total && i < 24; i++) {
+    for (int i = 0; i < app_total && i < 32; i++) {
         sh.icons[i] = lv_image_create(sh.menu_scr);
         lv_image_set_src(sh.icons[i], sh.sprites[apps[i].icon]);
         lv_image_set_pivot(sh.icons[i], ICON / 2, ICON / 2);

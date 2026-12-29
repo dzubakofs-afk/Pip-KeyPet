@@ -282,7 +282,7 @@ _, st = run("0.1:H1 " + flick0 + " 1.2:d233,300 1.25:m233,260 1.3:m233,244 1.6:u
 ok &= check("list menu: drag up a row, hold, let go, tap the middle -> care", st["screen"] == "care", st)
 _, st = run("0.1:H3 0.2:P 0.5:d233,330 0.53:m233,280 0.56:m233,230 0.59:m233,180 0.6:u 2.2:P", 2.6)
 ok &= check("list menu: a flick coasts several rows and lands on one", st["screen"] not in ("menu", "clock", "care", "qr"), st)
-app_ids = ["bt", "clock", "care", "qr", "noise", "games", "xo", "eight", "coin", "dice", "maze", "timer", "stopwatch", "torch", "ball", "style", "notify", "music", "camera", "remote", "weather", "study", "snake", "mine"]
+app_ids = ["bt", "clock", "care", "qr", "noise", "games", "xo", "eight", "coin", "dice", "maze", "timer", "stopwatch", "torch", "ball", "style", "notify", "music", "camera", "remote", "weather", "study", "snake", "mine", "tetris"]
 # the maze: the physics on its own (perfect mazes, a steered ball gets out, nothing shakes it through a wall), then the app
 r = subprocess.run([os.path.join(os.path.dirname(sim), "maze_test")], capture_output=True, text=True)
 ok &= check("maze: perfect mazes, a steered ball gets out, never through a wall (maze_test)", r.returncode == 0, r.stderr.strip())
@@ -297,7 +297,8 @@ for name, note in (("snake_test", "snake grows, ignores a U-turn, dies on a wall
                    ("ble_stress", "P1 survives a tiny MTU, a huge MTU, garbage and a drop mid-line"),
                    ("imu_test", "rest, taps and walking never shake; a real shake does"),
                    ("pair_test", "pairing window, full bonds, phone forgot, reconnect"),
-                   ("adv_test", "advertising carries Pip, the UART UUID and the Pi marker, and fits in 31 bytes")):
+                   ("adv_test", "advertising carries Pip, the UART UUID and the Pi marker, and fits in 31 bytes"),
+                   ("tetris_test", "tetris moves, kicks off a wall, clears a line, ends, keeps the record")):
     r = subprocess.run([os.path.join(os.path.dirname(sim), name)], capture_output=True, text=True)
     ok &= check(note + f" ({name})", r.returncode == 0, (r.stderr or r.stdout).strip())
 _, st = run("0.2:w1", 1.2)
@@ -341,7 +342,7 @@ for style in range(4):
         ok &= check(f"style {style}: open {app} and leave", st.get("screen") == "menu", st)
 MENU_IDS = ["clock", "care", "qr", "noise", "timer", "stopwatch", "torch", "games", "style",
             "notify", "music", "camera", "bt", "remote", "weather", "study"]
-GAME_IDS = ["ball", "xo", "eight", "coin", "dice", "maze", "snake", "mine"]
+GAME_IDS = ["ball", "xo", "eight", "coin", "dice", "maze", "snake", "mine", "tetris"]
 
 def seated(st):
     raw = st.get("items") or ""
@@ -399,7 +400,7 @@ _, st = run("0.1:L2 0.3:onotify 0.6:d233,86 0.65:u 0.9:B 1.3:N", 1.7)
 ok &= check("privacy off: no banner, nothing kept", st["screen"] != "banner", st)
 _, st = run("0.05:H1", 33)
 ok &= check("left alone 30 s: the screen sleeps", st["display"] == "0", st)
-for game in ("ball", "xo", "eight", "coin", "dice", "maze", "snake", "mine"):
+for game in ("ball", "xo", "eight", "coin", "dice", "maze", "snake", "mine", "tetris"):
     _, st = run(f"0:z15 0.2:o{game}", 17)
     ok &= check(f"{game} stays awake past the sleep timeout", st["display"] == "1" and st.get("screen") == game, st)
 def qr_dark(events, name):

@@ -16,6 +16,9 @@ void snake_open(lv_obj_t *scr);
 void snake_close(void);
 void mine_open_app(lv_obj_t *scr);
 void mine_close_app(void);
+void tetris_open(lv_obj_t *scr);
+void tetris_close(void);
+bool tetris_button(int id);
 #include "voice.h"
 #include <math.h>
 #include <stdio.h>
@@ -2376,8 +2379,10 @@ const app_t apps[] = {
      .vertical = true, .awake = true, .group = "games"},
     {.id = "mine", .name = "Сапёр", .icon = ICON_MINE, .color = 0xFF9F0A, .open = mine_open_app, .close = mine_close_app,
      .awake = true, .group = "games"},
+    {.id = "tetris", .name = "Тетрис", .icon = ICON_TETRIS, .color = 0xBF5AF2, .open = tetris_open, .close = tetris_close,
+     .button = tetris_button, .awake = true, .group = "games"},
 };
 const int app_total = sizeof apps / sizeof apps[0];
-const int app_count = app_total - 8; /* the games above are not in the menu */
+const int app_count = app_total - 9; /* the games above are not in the menu */
 
 void apps_init(void) { lv_timer_create(timer_watch, 250, NULL); }
