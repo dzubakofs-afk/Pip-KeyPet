@@ -137,6 +137,7 @@ class PipHub(private val app: Context) : PipLink {
     }
 
     override fun send(line: String) {
+        optimistic(line)
         val fake = demo
         if (fake != null) {
             fake.feed(ensureNl(line).trim()).forEach { ingest(it) }
@@ -332,6 +333,23 @@ class PipHub(private val app: Context) : PipLink {
         ch.value = next
         val ok = try { g.writeCharacteristic(ch) } catch (e: SecurityException) { note("write ${e.message}"); false }
         if (!ok) { writing = false; setPhase(Phase.Lost) }
+    }
+
+    private fun optimistic(line: String) {
+        if (!line.contains("\"op\":\"set\"")) return
+        fun n(k: String) = Protocol.intField(line, k)
+        state = state.copy(
+            bright = n("bright") ?: state.bright,
+            power = n("power") ?: state.power,
+            vol = n("vol") ?: state.vol,
+            theme = n("theme") ?: state.theme,
+            menu = n("menu") ?: state.menu,
+            privacy = n("privacy") ?: state.privacy,
+            eco = n("eco")?.let { it != 0 } ?: state.eco,
+            chime = n("chime")?.let { it != 0 } ?: state.chime,
+            click = n("click")?.let { it != 0 } ?: state.click,
+        )
+        heard(state)
     }
 
     private fun ingest(line: String) {

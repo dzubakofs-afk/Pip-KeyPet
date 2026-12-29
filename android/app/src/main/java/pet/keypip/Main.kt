@@ -111,10 +111,11 @@ internal fun Root(hub: PipHub, activity: ComponentActivity) {
             NavigationBar {
                 tabs.forEach { (id, label) ->
                     NavigationBarItem(modifier = Modifier.testTag("tab-$id"), selected = route == id, onClick = {
+                        /* restoreState на «home» возвращал сохранённый стек и открывал погоду вместо дома */
                         nav.navigate(id) {
-                            popUpTo("home") { saveState = true }
+                            popUpTo("home") { saveState = id != "home" }
                             launchSingleTop = true
-                            restoreState = true
+                            restoreState = id != "home"
                         }
                     }, icon = { Text(label.take(1)) }, label = { BarLabel(label) })
                 }
@@ -126,7 +127,8 @@ internal fun Root(hub: PipHub, activity: ComponentActivity) {
                 // tick читается на каждом экране: иначе страница не перерисовывается, когда связь меняет фазу.
                 if (tick >= 0 && hub.phase != Phase.Connected && !prefs.getBoolean("demo", false))
                     PairScreen(hub.phase, hub.found, hub.log, { hub.start() }, { hub.connect(it) }, { hub.useDemo() })
-                else HomeScreen(hub.state, hub.phase, { hub.send(Protocol.op("find")) }, { hub.send(Protocol.op("pet")) }) {
+                else HomeScreen(hub.state, hub.phase, { hub.send(Protocol.op("find")) }, { hub.send(Protocol.op("pet")) },
+                    { hub.send(Protocol.set(mapOf("bright" to it))) }, { hub.send(Protocol.set(mapOf("vol" to it))) }) {
                     nav.navigate(if (it == Dest.About) "about" else it.name.lowercase())
                 }
             }

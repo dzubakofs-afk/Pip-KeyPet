@@ -197,23 +197,36 @@ fun PairScreen(phase: Phase, devices: List<Seen>, log: String, onScan: () -> Uni
 }
 
 @Composable
-fun HomeScreen(s: PipState, phase: Phase, onFind: () -> Unit, onPet: () -> Unit, onGo: (Dest) -> Unit) {
+fun HomeScreen(s: PipState, phase: Phase, onFind: () -> Unit, onPet: () -> Unit, onBright: (Int) -> Unit = {}, onVol: (Int) -> Unit = {}, onGo: (Dest) -> Unit) {
     Screen("дом") {
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        val link = when (phase) { Phase.Connected -> "на связи"; Phase.Lost -> "ищем"; Phase.Off -> "bluetooth выключен"; else -> "подключение" }
+        Text(link, color = if (phase == Phase.Connected) Color.Black else Ink, modifier = Modifier.background(if (phase == Phase.Connected) Good else Card, RoundedCornerShape(20.dp)).padding(horizontal = 12.dp, vertical = 6.dp))
+        Box(Modifier.fillMaxWidth().padding(top = 12.dp), contentAlignment = Alignment.Center) {
             PipFace(if (s.react == "pet") "happy" else s.mood, Modifier.size(220.dp))
         }
-        Text(moodRu(if (s.react.isNotBlank()) s.react else s.mood), color = Ink, fontSize = 22.sp, modifier = Modifier.padding(top = 8.dp))
+        Text(moodRu(if (s.react.isNotBlank()) s.react else s.mood), color = Ink, fontSize = 26.sp, modifier = Modifier.padding(top = 8.dp))
         val bat = if (s.bat < 0) "заряд неизвестен" else "${s.bat}%${if (s.chg) " · зарядка" else ""}"
-        val link = when (phase) { Phase.Connected -> "на связи"; Phase.Lost -> "ищем"; Phase.Off -> "bluetooth выключен"; else -> "подключение" }
-        Text("$bat  ·  $link", color = Dim)
+        Text(bat, color = Dim)
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = onFind, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Acc, contentColor = Color.Black)) { Text("Найти") }
-            Button(onClick = onPet, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Card, contentColor = Ink)) { Text("Погладить") }
+            Button(onClick = onFind, modifier = Modifier.weight(1f).height(52.dp), colors = ButtonDefaults.buttonColors(containerColor = Acc, contentColor = Color.Black)) { Text("Найти") }
+            Button(onClick = onPet, modifier = Modifier.weight(1f).height(52.dp), colors = ButtonDefaults.buttonColors(containerColor = Card, contentColor = Ink)) { Text("Погладить") }
         }
-        Spacer(Modifier.height(16.dp))
+        CardBox {
+            var bright by remember { mutableFloatStateOf(s.bright.toFloat()) }
+            var vol by remember { mutableFloatStateOf(s.vol.toFloat()) }
+            Text("Яркость ${bright.toInt()}%", color = Ink)
+            Slider(bright, { bright = it }, onValueChangeFinished = { onBright(bright.toInt()) }, valueRange = 10f..100f)
+            Text("Громкость ${vol.toInt()}%", color = Ink)
+            Slider(vol, { vol = it }, onValueChangeFinished = { onVol(vol.toInt()) }, valueRange = 0f..100f)
+        }
+        if (s.loc.isNotBlank()) CardBox {
+            Text(s.loc, color = Acc, fontSize = 13.sp)
+            Text("погода на Пипе", color = Dim)
+        }
+        Spacer(Modifier.height(8.dp))
         listOf(Dest.Weather to "Погода", Dest.Look to "Вид", Dest.Games to "Игры", Dest.Settings to "Настройки", Dest.About to "О Пипе").forEach { (d, name) ->
-            Text(name, color = Ink, modifier = Modifier.fillMaxWidth().clickable { onGo(d) }.padding(vertical = 12.dp))
+            Text(name, color = Ink, modifier = Modifier.fillMaxWidth().clickable { onGo(d) }.padding(vertical = 14.dp))
         }
     }
 }
@@ -223,7 +236,8 @@ fun WeatherScreen(s: PipState, celsius: Boolean, onUnit: (Boolean) -> Unit, onPu
     Screen("погода") {
         var city by remember { mutableStateOf(s.loc) }
         CardBox {
-            Text(if (s.loc.isBlank()) "На Пипе ещё нет сводки" else "На Пипе: ${s.loc}", color = Ink)
+            Text(if (s.loc.isBlank()) "На Пипе ещё нет сводки" else s.loc, color = Acc, fontSize = 13.sp)
+            Text(if (s.loc.isBlank()) "сводка появится после отправки" else "На Пипе: ${s.loc}", color = Ink, fontSize = 22.sp)
             Text(if (s.updated == 0L) "с телефона ещё не отправляли" else "последняя отправка есть", color = Dim)
         }
         TextField(city, { city = it }, label = { Text("Город") }, modifier = Modifier.fillMaxWidth())
@@ -309,9 +323,9 @@ fun SettingsScreen(s: PipState, onBright: (Int) -> Unit, onPower: (Int) -> Unit,
         var bright by remember { mutableFloatStateOf(s.bright.toFloat()) }
         var vol by remember { mutableFloatStateOf(s.vol.toFloat()) }
         Text("Яркость ${bright.toInt()}%", color = Ink)
-        Slider(bright, { bright = it; onBright(it.toInt()) }, valueRange = 10f..100f)
+        Slider(bright, { bright = it }, onValueChangeFinished = { onBright(bright.toInt()) }, valueRange = 10f..100f)
         Text("Громкость ${vol.toInt()}%", color = Ink)
-        Slider(vol, { vol = it; onVol(it.toInt()) }, valueRange = 0f..100f)
+        Slider(vol, { vol = it }, onValueChangeFinished = { onVol(vol.toInt()) }, valueRange = 0f..100f)
         Text("Сон", color = Dim)
         Row { listOf(15, 30, 60, 0).forEach { p -> Choice(if (p == 0) "никогда" else "${p}с", s.power == p) { onPower(p) } } }
         Row(verticalAlignment = Alignment.CenterVertically) {

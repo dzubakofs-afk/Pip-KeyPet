@@ -118,6 +118,7 @@ int settings_brightness(void) { return bright; }
 void settings_bright(int pct) { bright = pct < 10 ? 10 : pct > 100 ? 100 : pct, bright_changed = true; }
 
 void settings_save(void);
+void settings_save_later(void);
 void settings_factory(void)
 {
     pip_power(30);
@@ -156,8 +157,26 @@ void settings_save(void)
         weather_disk_t disk;
         if (weather_export(&disk, sizeof disk)) nvs_set_blob(h, "weather", &disk, sizeof disk);
     }
+    int64_t t0 = esp_timer_get_time();
     nvs_commit(h);
     nvs_close(h);
+    ESP_LOGI(TAG, "nvs commit %u us", (unsigned)(esp_timer_get_time() - t0));
+}
+
+static volatile int64_t settings_dirty_at;
+void settings_save_later(void) { settings_dirty_at = esp_timer_get_time(); }
+
+static void settings_flush_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(200));
+        int64_t at = settings_dirty_at;
+        if (at && esp_timer_get_time() - at > 2000000) {
+            settings_dirty_at = 0;
+            settings_save();
+        }
+    }
 }
 
 static void profile_save(void)
@@ -629,7 +648,7 @@ static void audio_task(void *arg)
     esp_codec_dev_sample_info_t fs = {.sample_rate = AUDIO_RATE, .channel = 1, .bits_per_sample = 16};
     esp_codec_dev_open(spk, &fs);
     esp_codec_dev_set_out_vol(spk, 70);
-    if (xTaskCreateWithCaps(mic_task, "mic", 3072, NULL, 4, NULL, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) ESP_LOGE(TAG, "task FAILED: mic"); /* stack in PSRAM: this task never writes flash */
+    if (xTaskCreateWithCaps(mic_task, "mic", 4096, NULL, 4, NULL, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) ESP_LOGE(TAG, "task FAILED: mic"); /* было 3072, на плате оставалось 472 байта */ /* stack in PSRAM: this task never writes flash */
     static int16_t buf[256];
     bool open = true;
     for (;;) {
@@ -1020,6 +1039,7 @@ void app_main(void)
     if (xTaskCreate(sensors_task, "sensors", 6144, NULL, 5, NULL) != pdPASS) ESP_LOGE(TAG, "task FAILED: sensors");
     if (xTaskCreateWithCaps(audio_task, "audio", 4096, NULL, 6, NULL, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) ESP_LOGE(TAG, "task FAILED: audio");
     debug_start();
+    if (xTaskCreate(settings_flush_task, "nvslag", 4096, NULL, 2, NULL) != pdPASS) ESP_LOGE(TAG, "task FAILED: nvslag");
     crash_stage("face");
     if (xTaskCreate(ble_later, "blelate", 4096, NULL, 3, NULL) != pdPASS) {
         ESP_LOGE(TAG, "task FAILED: blelate");
