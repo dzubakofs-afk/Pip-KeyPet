@@ -4,6 +4,7 @@
 #include "theme.h"
 #include "voice.h"
 #include <stdio.h>
+void lv_image_cache_drop(const void *src);
 
 #define CELL 22
 #define GW (SNAKE_N * CELL)
@@ -119,10 +120,13 @@ static void on_pause(lv_event_t *e)
 
 static void on_again(lv_event_t *e) { (void)e; fresh(); }
 
+static lv_draw_buf_t *snake_grave; /* the screen can still be drawn for one frame after DELETE */
+
 static void dropped(lv_event_t *e)
 {
     (void)e;
-    if (ui.buf) lv_draw_buf_destroy(ui.buf);
+    if (snake_grave) lv_image_cache_drop(snake_grave), lv_draw_buf_destroy(snake_grave);
+    snake_grave = ui.buf;
     ui.buf = NULL, ui.board = NULL;
 }
 
