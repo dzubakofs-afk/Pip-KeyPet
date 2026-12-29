@@ -896,7 +896,7 @@ static void gb_hello(void)
     bool ch = false;
     int pct = shell_battery_level(&ch);
     char line[72];
-    gb_send("{\"t\":\"ver\",\"fw\":\"1.5.0\",\"hw\":\"Pip\"}\r\n");
+    gb_send("{\"t\":\"ver\",\"fw\":\"1.5.1\",\"hw\":\"Pip\"}\r\n");
     snprintf(line, sizeof line, "{\"t\":\"status\",\"bat\":%d,\"chg\":%d}\r\n", pct < 0 ? 0 : pct, ch ? 1 : 0);
     gb_send(line);
 }
@@ -1256,6 +1256,7 @@ static int gap_event(struct ble_gap_event *e, void *arg)
             advertise();
             break;
         }
+        ble_svc_gatt_changed(0x0001, 0xFFFF); /* a phone that cached the table reads Nordic UART again */
         if (dozing) doze_dirty = true, ble_npl_callout_reset(&doze_call, ble_npl_time_ms_to_ticks32(200));
         if (e->connect.conn_handle < 8) since[e->connect.conn_handle] = esp_timer_get_time(), kind[e->connect.conn_handle] = 0;
         ble_gattc_read_by_uuid(e->connect.conn_handle, 1, 0xFFFF, BLE_UUID16_DECLARE(0x2A01), on_who_early, NULL);
@@ -1393,8 +1394,8 @@ static void bt_query(phone_bt_t *s)
     s->bonds = pair.bonds;
     s->pair_left = pair.left_s;
     uint8_t addr[6] = {0};
-    ble_hs_id_copy_addr(b.own_addr, addr, NULL);
-    snprintf(s->addr, sizeof s->addr, "%02X:%02X:%02X:%02X:%02X:%02X", addr[5], addr[4], addr[3], addr[2], addr[1], addr[0]);
+    if (ble_hs_id_copy_addr(b.own_addr, addr, NULL) != 0) snprintf(s->addr, sizeof s->addr, "--");
+    else snprintf(s->addr, sizeof s->addr, "%02X:%02X:%02X:%02X:%02X:%02X", addr[5], addr[4], addr[3], addr[2], addr[1], addr[0]);
 }
 
 static void bt_act(int what)
@@ -1508,7 +1509,7 @@ static void advertise(void)
 
 /* Bump when the services table changes: phones and computers bonded to the old one are told once (Service Changed, on
    their next connection) to look at our services again instead of trusting the handles they cached. */
-#define GATT_LAYOUT 3 /* 3: Nordic UART appended after the computer's HID service */
+#define GATT_LAYOUT 4 /* 4: tell phones to read the table again; Nordic UART stays last and needs no bond */
 
 static void gatt_layout_check(void)
 {
@@ -1540,6 +1541,9 @@ static void ble_os_changed(int os)
 static void on_sync(void)
 {
     ble_hs_id_infer_auto(0, &b.own_addr);
+    uint8_t addr[6] = {0};
+    if (ble_hs_id_copy_addr(b.own_addr, addr, NULL) == 0)
+        ESP_LOGI(TAG, "address %02X:%02X:%02X:%02X:%02X:%02X type %u", addr[5], addr[4], addr[3], addr[2], addr[1], addr[0], b.own_addr);
     gatt_layout_check();
     advertise();
     ESP_LOGI(TAG, "advertising as Pip");
