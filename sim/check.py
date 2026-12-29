@@ -62,6 +62,8 @@ ok &= check("without it the mic is wanted", st["mic"] == "1" and st["eco"] == "0
 
 _, st = run("0.3:S 1.3:S", 1.6)
 ok &= check("shake -> dizzy", st["mood"] == "dizzy", st)
+_, st = run("0:a0,1,0", 4.0)
+ok &= check("lying still is not dizzy", st["mood"] != "dizzy" and st["reaction"] != "dizzy", st)
 _, st = run("0.2:a0,0,-1", 2.0)
 ok &= check("face down -> asleep", st["mood"] == "asleep" and st["face_down"] == "1", st)
 _, st = run("0.2:a0,0,-1 1.6:a0,1,0", 2.0)
@@ -292,7 +294,9 @@ for name, note in (("snake_test", "snake grows, ignores a U-turn, dies on a wall
                    ("ring_test", "edge ring snaps the nearest icon to the top"),
                    ("pipproto_test", "P1 companion protocol leaves GB() alone and round-trips state"),
                    ("pmu_test", "6 s power-off bits and charge-status bits"),
-                   ("ble_stress", "P1 survives a tiny MTU, a huge MTU, garbage and a drop mid-line")):
+                   ("ble_stress", "P1 survives a tiny MTU, a huge MTU, garbage and a drop mid-line"),
+                   ("imu_test", "rest, taps and walking never shake; a real shake does"),
+                   ("pair_test", "pairing window, full bonds, phone forgot, reconnect")):
     r = subprocess.run([os.path.join(os.path.dirname(sim), name)], capture_output=True, text=True)
     ok &= check(note + f" ({name})", r.returncode == 0, (r.stderr or r.stdout).strip())
 _, st = run("0.2:w1", 1.2)

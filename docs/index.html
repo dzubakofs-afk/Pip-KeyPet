@@ -146,7 +146,7 @@ details p{margin:8px 0 0}
       <div class="connect">
         <button class="main" id="usb">Подключить по кабелю</button>
         <button id="ble">Без кабеля, по Bluetooth</button>
-        <a class="main" href="https://github.com/dzubakofs-afk/Pip-KeyPet/releases/download/app-1.4.2/pip.apk">Скачать приложение для Android</a>
+        <a class="main" href="https://github.com/dzubakofs-afk/Pip-KeyPet/releases/download/app-1.5.0/pip.apk">Скачать приложение для Android</a>
         <button id="install" hidden>Установить на телефон</button>
         <p class="muted" id="bleHint" hidden></p>
       </div>
@@ -281,6 +281,18 @@ details p{margin:8px 0 0}
 
     <section data-tab="dev" hidden>
       <div class="head"><div>
+        <h2>Проверка после прошивки</h2>
+        <p>Пять минут, по порядку. Полный текст: TESTING.md.</p>
+        <ol>
+          <li>Кнопки: верхняя открывает меню, нижняя возвращает.</li>
+          <li>Кабель: значок зарядки и короткий звук. Вынули — значок пропал.</li>
+          <li>Голос слышен, если заряд не ниже 20% или кабель воткнут.</li>
+          <li>Две минуты на столе без головокружения.</li>
+          <li>Соты и ячейка погоды не уезжают.</li>
+          <li>Bluetooth, забыть всё, верхняя кнопка, две минуты «виден новым: да», приложение, код верхней кнопкой.</li>
+          <li>Панель по кабелю показывает настроение, батарею и версию.</li>
+          <li>Сон и пробуждение касанием, кнопкой и подъёмом.</li>
+        </ol>
         <h2>Для разработчиков</h2>
         <p>Почему у Пипа такое настроение (дерево эмоций), история за сутки, показ любой эмоции, ручки всех правил.</p>
       </div></div>
@@ -294,6 +306,7 @@ details p{margin:8px 0 0}
           <h3>Режим разработчика</h3>
           <p class="muted">Каркас глаз, взгляд, области перерисовки и цифры поверх Пипа, прямо на экране брелока.</p>
           <div class="row"><button id="devOn">Включить</button><button id="devOff">Выключить</button></div>
+          <div class="row"><button id="forgetPhones">Забыть все телефоны</button></div>
         </div>
         <div class="card wide">
           <h3>Последний сбой</h3>
@@ -772,6 +785,7 @@ $('tabs').onclick = e => {
 };
 $('openDebug').onclick = async () => { await closePort(); state('Отладка открыта в новой вкладке', false); window.open('debug.html', '_blank'); };
 $('devOn').onclick = () => send('dev 1');
+$('forgetPhones').onclick = () => { if (confirm('Забыть все телефоны на Пипе?')) send('forget'); };
 let batRows = null;
 $('batGet').onclick = () => { batRows = []; send('bat'); };
 $('batClear').onclick = () => { if (confirm('Стереть лог батареи на брелоке?')) send('bat clear'); };

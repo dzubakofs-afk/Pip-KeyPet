@@ -4,6 +4,7 @@
 #include "voice.h"
 #include <stdint.h>
 #include <stdio.h>
+void lv_image_cache_drop(const void *src);
 
 #define CELL 34
 #define GW (MINE_N * CELL)
@@ -140,10 +141,13 @@ static void again(lv_event_t *e)
     paint(), status();
 }
 
+static lv_draw_buf_t *mine_grave; /* the screen can still be drawn for one frame after DELETE */
+
 static void dropped(lv_event_t *e)
 {
     (void)e;
-    if (ui.buf) lv_draw_buf_destroy(ui.buf);
+    if (mine_grave) lv_image_cache_drop(mine_grave), lv_draw_buf_destroy(mine_grave);
+    mine_grave = ui.buf;
     ui.buf = NULL, ui.board = NULL;
 }
 

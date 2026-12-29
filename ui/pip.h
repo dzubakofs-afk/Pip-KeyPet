@@ -49,7 +49,8 @@ void pip_wake_up(void);                   /* power-on: eyes open out of black, s
 void pip_shake_ok(bool ok);                /* false while an app wants the shakes for itself */
 void pip_battery(int pct, bool charging); /* plugged in he eats and cheers up; under 10% he is tired */
 void pip_pet_rebase(int64_t now); /* the clock jumped (a made-up time replaced by the real one): do not age him for it */
-void pip_imu(float ax, float ay, float az, float dt); /* accelerometer in g, device axes, see imu.h */
+void pip_imu(float ax, float ay, float az, float dt);
+void pip_imu_hold(float seconds); /* ignore shake while the accelerometer changes rate */
 void pip_button(int id);                          /* short press of a side button */
 void pip_meet(void);                              /* hand him to someone: he decides if he likes them */
 bool pip_display_on(void);                        /* false: lying face down, the screen may go dark (nothing is drawn) */

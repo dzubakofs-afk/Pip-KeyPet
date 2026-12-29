@@ -159,16 +159,20 @@ fun PairScreen(phase: Phase, devices: List<Seen>, log: String, onScan: () -> Uni
             Phase.Off -> "Bluetooth выключен. Включите его и вернитесь."
             Phase.NeedPermission -> "Нужно разрешение на устройства рядом. Без него поиск не начнётся."
             Phase.NeedLocation -> "На Android 11 и старше включите геолокацию: без неё поиск пустой."
-            Phase.Searching -> "Ищем имя Pip или Bangle.js в объявлении и в ответе сканера. Нажмите найденный брелок."
+            Phase.Searching -> "На Пипе откройте Bluetooth и нажмите верхнюю кнопку: две минуты он виден новым. Ниже все устройства рядом. Пип подсвечен."
             Phase.Connecting -> "Соединяемся."
             Phase.Bonding -> "Подтвердите код верхней кнопкой на Пипе."
             Phase.Connected -> "Пип на связи."
             Phase.Lost -> "Связь пропала. Журнал ниже можно скопировать."
         }
         CardBox { Text(text, color = Ink) }
-        devices.forEach { d ->
-            Text("${d.name}  ${d.rssi}  ${d.address}", color = Ink, modifier = Modifier.fillMaxWidth().clickable { onPick(d.address) }.padding(vertical = 8.dp))
+        devices.sortedByDescending { it.rssi }.forEach { d ->
+            Text("${if (d.pip) "Пип · " else ""}${d.name}  ${d.rssi} дБм  ${d.address}", color = if (d.pip) Acc else Ink, modifier = Modifier.fillMaxWidth().clickable { onPick(d.address) }.padding(vertical = 8.dp))
         }
+        var mac by remember { mutableStateOf("") }
+        TextField(mac, { mac = it }, label = { Text("адрес с экрана Пипа") }, modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(onClick = { if (mac.length >= 17) onPick(mac.trim().uppercase()) }, modifier = Modifier.fillMaxWidth()) { Text("Подключить по адресу") }
         Spacer(Modifier.height(8.dp))
         AccButton("Искать снова", onScan)
         Spacer(Modifier.height(8.dp))

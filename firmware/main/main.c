@@ -525,12 +525,17 @@ static void sensors_task(void *arg)
         if (quiet != ble_off) ble_off = quiet, ble_quiet(quiet);
         if (lit_held != (panel_want > 0)) {
             lit_held = panel_want > 0, pm_lit(lit_held);
-            if (imu) qmi_doze(!lit_held);
+            if (imu) qmi_doze(!lit_held), pip_imu_hold(0.5f);
             ble_doze(!lit_held);
         }
         lit += panel_want > 0, ticks++;
         if (now - last_batlog > 60000000) last_batlog = now, batlog_put(lit * 100 / ticks), lit = ticks = 0;
 
+        static int64_t last_stack;
+        if (now - last_stack > 30000000) {
+            last_stack = now;
+            ESP_LOGI(TAG, "stack free words: sensors %u", (unsigned)uxTaskGetStackHighWaterMark(NULL));
+        }
         if (now - last_log > (panel_want ? 5000000 : 30000000)) {
             last_log = now;
             char note[96]; /* the developer HUD's last line: what only the board knows */
