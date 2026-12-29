@@ -20,6 +20,7 @@
 #include "board.h"
 #include "pipproto.h"
 #include "pairstate.h"
+#include "pipadv.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_random.h"
@@ -896,7 +897,7 @@ static void gb_hello(void)
     bool ch = false;
     int pct = shell_battery_level(&ch);
     char line[72];
-    gb_send("{\"t\":\"ver\",\"fw\":\"1.5.1\",\"hw\":\"Pip\"}\r\n");
+    gb_send("{\"t\":\"ver\",\"fw\":\"1.5.2\",\"hw\":\"Pip\"}\r\n");
     snprintf(line, sizeof line, "{\"t\":\"status\",\"bat\":%d,\"chg\":%d}\r\n", pct < 0 ? 0 : pct, ch ? 1 : 0);
     gb_send(line);
 }
@@ -1425,6 +1426,13 @@ static void bt_act(int what)
 
 void ble_forget_all(void) { bt_act(BT_FORGET_ALL); }
 
+void ble_addr_text(char *out, int n)
+{
+    uint8_t addr[6] = {0};
+    if (!out || n < 18 || ble_hs_id_copy_addr(b.own_addr, addr, NULL) != 0) { if (out && n) out[0] = 0; return; }
+    snprintf(out, n, "%02X:%02X:%02X:%02X:%02X:%02X", addr[5], addr[4], addr[3], addr[2], addr[1], addr[0]);
+}
+
 /* up and quiet are declared with the pairing watch */
 static void doze_apply(struct ble_npl_event *ev)
 {
@@ -1469,36 +1477,18 @@ void ble_quiet(bool q)
 static void advertise(void)
 {
     if (quiet) return; /* a link that just went down would call us back on air */
-    static const uint8_t adv[] = {2, 0x01, 0x06,          /* flags: general discoverable, LE only */
-                                  3, 0x03, 0x12, 0x18,    /* services: HID */
-                                  3, 0x19, 0xC1, 0x03,    /* appearance: keyboard */
-                                  4, 0x09, 'P', 'i', 'p'}; /* name */
-    if (pair.left_s > 0) {
-        /* pairing window: the companion looks for the name Pip and the Nordic UART UUID */
-        uint8_t a[26] = {2, 0x01, 0x06, 4, 0x09, 'P', 'i', 'p', 17, 0x07};
-        memcpy(a + 10, NUS.value, 16);
-        ble_svc_gap_device_name_set("Pip");
-        ble_gap_adv_set_data(a, sizeof a);
-        uint8_t rsp[] = {3, 0x03, 0x12, 0x18};
-        ble_gap_adv_rsp_set_data(rsp, sizeof rsp);
-    } else if (phone_os() == PHONE_OS_ANDROID) {
-        /* Gadgetbridge's scan filter is the Nordic UART UUID, and the name must match Bangle\.js.*.
-           iPhone mode keeps the bytes above and the GAP name Pip. */
-        uint8_t a[29] = {2, 0x01, 0x06, 3, 0x03, 0x12, 0x18, 3, 0x19, 0xC1, 0x03, 17, 0x07};
-        memcpy(a + 13, NUS.value, 16);
-        static const uint8_t name[] = {11, 0x09, 'B', 'a', 'n', 'g', 'l', 'e', '.', 'j', 's'};
-        ble_svc_gap_device_name_set("Bangle.js");
-        ble_gap_adv_set_data(a, sizeof a);
-        ble_gap_adv_rsp_set_data(name, sizeof name);
-    } else {
-        ble_svc_gap_device_name_set("Pip");
-        ble_gap_adv_set_data(adv, sizeof adv);
-        uint8_t rsp[18] = {17, 0x15}; /* service solicitation: ANCS. iPhone mode only, the bytes it has always had */
-        memcpy(rsp + 2, ANCS.value, 16);
-        ble_gap_adv_rsp_set_data(rsp, sizeof rsp);
-    }
+    /* Name, NUS UUID and the "Pi" marker do not fit in one 31-byte packet together with the old HID fields.
+       The name rides in the scan response; the UUID and the marker stay in the advertisement. */
+    uint8_t adv[PIP_ADV_MAX], rsp[PIP_ADV_MAX];
+    int adv_n = 0, rsp_n = 0;
+    bool pairing = pair.left_s > 0;
+    if (pip_adv_build(adv, &adv_n, rsp, &rsp_n, pairing)) { ESP_LOGE(TAG, "advertising packet too long"); return; }
+    ble_svc_gap_device_name_set("Pip");
+    ble_gap_adv_set_data(adv, adv_n);
+    ble_gap_adv_rsp_set_data(rsp, rsp_n);
     if (ble_gap_adv_active()) return;
-    struct ble_gap_adv_params p = {.conn_mode = BLE_GAP_CONN_MODE_UND, .disc_mode = BLE_GAP_DISC_MODE_GEN};
+    struct ble_gap_adv_params p = {.conn_mode = BLE_GAP_CONN_MODE_UND,
+                                   .disc_mode = pairing ? BLE_GAP_DISC_MODE_GEN : BLE_GAP_DISC_MODE_LTD};
     if (dozing) { /* 0.625 ms units: about 0.8 .. 1.2 s, still findable, far fewer radio wakes */
         p.itvl_min = 1280;
         p.itvl_max = 1920;

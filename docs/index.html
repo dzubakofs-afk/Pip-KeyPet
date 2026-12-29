@@ -142,11 +142,12 @@ details p{margin:8px 0 0}
         <dt>Настроение</dt><dd id="mood">—</dd>
         <dt>Батарея</dt><dd id="bat">—</dd>
         <dt>Прошивка</dt><dd id="ver">—</dd>
+        <dt>Bluetooth</dt><dd id="bleaddr">—</dd>
       </dl>
       <div class="connect">
         <button class="main" id="usb">Подключить по кабелю</button>
         <button id="ble">Без кабеля, по Bluetooth</button>
-        <a class="main" href="https://github.com/dzubakofs-afk/Pip-KeyPet/releases/download/app-1.5.1/pip.apk">Скачать приложение для Android</a>
+        <a class="main" href="https://github.com/dzubakofs-afk/Pip-KeyPet/releases/download/app-1.5.2/pip.apk">Скачать приложение для Android</a>
         <button id="install" hidden>Установить на телефон</button>
         <p class="muted" id="bleHint" hidden></p>
       </div>
@@ -367,6 +368,7 @@ function onLine(l) {
       holdS = '';
       $('mood').textContent = s.m;
       $('bat').textContent = s.bat >= 0 ? `${s.bat}%${s.ch ? ' · заряжается' : ''}` : '—';
+      if (s.ble) $('bleaddr').textContent = s.ble;
     } catch (e) {
       if (holdS.length > 1600) holdS = '';
       return;

@@ -77,6 +77,7 @@ class PipHub(private val app: Context) : PipLink {
     private var scanCb: ScanCallback? = null
     private var bondReg = false
     private var refreshed = false
+    private var proven = false
 
     private val bondRx = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
@@ -131,6 +132,7 @@ class PipHub(private val app: Context) : PipLink {
         demo = null
         retries = 0
         refreshed = false
+        proven = found.any { it.address.equals(address, true) && it.pip }
         openGatt(adapter.getRemoteDevice(address), false)
     }
 
@@ -157,17 +159,21 @@ class PipHub(private val app: Context) : PipLink {
                 note("scan ${result.device.address} rssi=${result.rssi} name=${name ?: "—"} rec=${rec ?: "—"}")
                 if (phase == Phase.Connecting || phase == Phase.Bonding || phase == Phase.Connected) return
                 val uuids = result.scanRecord?.serviceUuids?.map { it.uuid } ?: emptyList()
-                val pip = isPipName(name) || uuids.contains(NUS)
+                val marker = result.scanRecord?.getManufacturerSpecificData(PIP_MFG_COMPANY)
+                val pip = provenPip(name, uuids.contains(NUS), marker)
                 val row = Seen(name ?: result.device.address, result.device.address, result.rssi, pip)
                 seen[row.address] = row
                 found = seen.values.toList()
                 phaseHeard(phase)
                 val saved = prefs.getString("mac", null)
-                if (pip && savedAddressConfirmed(saved, seen.keys) && phase == Phase.Searching) {
-                    note("сохранённый адрес совпал со сканом ${row.address}")
-                    connect(row.address)
-                } else if (saved != null && pip && !saved.equals(row.address, true)) {
-                    note("сохранённый адрес $saved не тот, скан видит ${row.address}")
+                if (saved != null && !provenPip(name, uuids.contains(NUS), marker) && saved.equals(row.address, true)) {
+                    note("сохранённый адрес $saved не Пип, забываю его")
+                    prefs.edit().remove("mac").apply()
+                }
+                val pick = pickProvenPip(seen.values.toList(), prefs.getString("mac", null))
+                if (pick != null && phase == Phase.Searching) {
+                    note("это Пип $pick, соединяюсь")
+                    connect(pick)
                 }
             }
             override fun onScanFailed(errorCode: Int) { note("scan failed $errorCode"); setPhase(Phase.Lost) }
@@ -202,7 +208,7 @@ class PipHub(private val app: Context) : PipLink {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             if (g !== gatt) { note("чужой gatt, закрываю"); try { g.close() } catch (_: Exception) {}; return }
             note("gatt state=$newState status=$status")
-            if (status == 133 && retries < 3) {
+            if (status == 133 && retries < 3 && proven) {
                 retries++
                 val wait = 400L * retries
                 val mine = gen
@@ -246,7 +252,9 @@ class PipHub(private val app: Context) : PipLink {
                     return
                 }
                 UartStep.Stop -> {
-                    fail("нет службы UART. Найдены: ${ids.ifBlank { "ничего" }}")
+                    prefs.edit().remove("mac").apply()
+                note("адрес забыт: это не Пип")
+                fail("нет службы UART. Найдены: ${ids.ifBlank { "ничего" }}")
                     return
                 }
                 UartStep.Ready -> {}
