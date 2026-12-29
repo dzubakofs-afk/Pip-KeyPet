@@ -264,7 +264,9 @@ int main(int argc, char **argv)
         }
         return 0;
     }
-    if (!out) { fprintf(stderr, "usage: pipsim --out file.png|gif|mp4 [--secs N] [--fps N] [--events ...]\n"); return 2; }
+    int panel = 0;
+    for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--panel")) panel = 1;
+    if (!out && !panel) { fprintf(stderr, "usage: pipsim --out file.png|gif|mp4 [--secs N] [--fps N] [--events ...]\n"); return 2; }
 
     lv_init();
     lv_rand_set_seed(1);
@@ -282,6 +284,18 @@ int main(int argc, char **argv)
     shell_create();
     fake_phone_init();
     shell_battery(82, false); /* a pretend battery */
+
+    if (panel) { /* the same @S / @C lines the cable panel parses */
+        pip_info_t in;
+        for (int i = 0; i < 8; i++) { lv_tick_inc(16); lv_timer_handler(); }
+        pip_get_info(&in);
+        bool ch = false;
+        int bat = shell_battery_level(&ch);
+        printf("@S {\"m\":\"%s\",\"bat\":%d,\"ch\":%d}\n", in.mood ? in.mood : "", bat, ch ? 1 : 0);
+        printf("@C {\"ver\":\"sim\",\"power\":%d,\"bright\":80,\"theme\":%d,\"menu\":%d,\"links\":[]}\n",
+               pip_power_after(), theme_index(), shell_menu_style());
+        return 0;
+    }
 
     const char *ext = strrchr(out, '.');
     bool png = ext && !strcmp(ext, ".png");

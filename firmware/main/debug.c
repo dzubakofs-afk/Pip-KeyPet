@@ -12,6 +12,10 @@
 #include "board.h"
 #include "esp_pm.h"
 #include "driver/usb_serial_jtag.h"
+#include "driver/usb_serial_jtag_vfs.h"
+#include "esp_log.h"
+#include "freertos/semphr.h"
+#include <stdarg.h>
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "esp_partition.h"
@@ -85,9 +89,21 @@ static int64_t demo_next;
 
 static QueueHandle_t ble_lines; /* commands from the BLE link, run here rather than in the BLE host task */
 
+static SemaphoreHandle_t io_mu;
+
+static int locked_vprintf(const char *fmt, va_list ap) /* a log line must not land inside @S */
+{
+    if (io_mu) xSemaphoreTake(io_mu, portMAX_DELAY);
+    int n = vprintf(fmt, ap);
+    if (io_mu) xSemaphoreGive(io_mu);
+    return n;
+}
+
 static void put(const char *s) /* to USB, and to the page over Bluetooth when it is there */
 {
+    if (io_mu) xSemaphoreTake(io_mu, portMAX_DELAY);
     fputs(s, stdout), fflush(stdout);
+    if (io_mu) xSemaphoreGive(io_mu);
     if (ble_debug_on()) ble_debug_send(s, (int)strlen(s));
 }
 
@@ -511,8 +527,8 @@ static void status(void)
     for (int f = 0; f < PIP_F_COUNT; f++) feat |= pip_feature_on(f) << f;
     const char *fw_mood, *fw_react;
     float fw = pip_frame_worst(5, &fw_mood, &fw_react); /* the slowest of Pip's frames lately */
-    static char b[820]; /* static: the task's stack had ~0.5 KB to spare with it there */
-    snprintf(b, sizeof b,
+    static char b[1200]; /* static: the task's stack had ~0.5 KB to spare with it there */
+    int n = snprintf(b, sizeof b,
              "@S {\"m\":\"%s\",\"mi\":%d,\"r\":\"%s\",\"auto\":%d,\"sl\":%d,\"n\":[%.3f,%.3f,%.3f,%.3f,%.3f],\"day\":%.3f,"
              "\"an\":%.2f,\"v\":%.3f,\"h\":%d,\"why\":[%d,%d,%.3f],\"st\":%d,\"bat\":%d,\"ch\":%d,\"db\":%.0f,\"fms\":%.1f,"
              "\"feat\":%u,\"scr\":\"%s\",\"t\":%lld,\"demo\":%d,\"af\":[%d,%d,%lld],\"rare\":[%d,%lld],\"un\":%.2f,\"wk\":%.1f,"
@@ -523,6 +539,7 @@ static void status(void)
              p->after_mood, p->after_why, (long long)(p->after_until - p->last), p->rare_mood, (long long)(p->rare_at - p->last),
              p->unseen, p->stride, (long long)(p->woke_at ? p->last - p->woke_at : -1), p->pool, p->hold,
              (long long)(p->hold >= 0 ? p->last - p->hold_since : 0), fw, fw_mood, fw_react);
+    if (n < 0 || n >= (int)sizeof b) return; /* a cut JSON line is what leaves the panel on dashes */
     put(b);
 }
 
@@ -717,7 +734,11 @@ static void debug_task(void *arg)
     hist_load();
     study_on_swipe(study_turn);
     study_load();
-    if (usb_serial_jtag_driver_install(&cfg) != ESP_OK) vTaskDelete(NULL);
+    io_mu = xSemaphoreCreateMutex();
+    esp_log_set_vprintf(locked_vprintf);
+    esp_err_t installed = usb_serial_jtag_driver_install(&cfg);
+    if (installed != ESP_OK && !usb_serial_jtag_is_driver_installed()) vTaskDelete(NULL);
+    usb_serial_jtag_vfs_use_driver(); /* commands arrive even if the console already owns the port */
     static char line[320]; /* a study chunk is ~80 bytes; longer than this is dropped, not parsed in half */
     int len = 0;
     int64_t next_status = 0, next_hist = 0;

@@ -328,7 +328,7 @@ const fw = window.PIP_FIRMWARE;
 $('fwinfo').textContent = fw ? `В панели прошивка ${fw.version} от ${fw.built}.` : 'Файл прошивки не найден (docs/firmware/firmware.js).';
 
 /* ---------- the link: a USB serial port (Web Serial) or Bluetooth ---------- */
-let port = null, reader = null, ble = null, bleq = Promise.resolve(), alive = 0, cfg = null;
+let port = null, reader = null, ble = null, bleq = Promise.resolve(), alive = 0, cfg = null, holdS = '';
 let flashing = false, pendingPort = null, reopening = false;
 /* Windows usbser applies the two modem lines one at a time, and Chrome's open() leaves both asserted.
    DTR=0 while RTS=1 is the USB-Serial-JTAG hard reset (the same pair esptool uses). Drop RTS first. */
@@ -346,10 +346,18 @@ function onLine(l) {
   if (port && $('state').textContent.startsWith('Пип не отвечает')) state('По кабелю', true);
   else if (ble && $('state').textContent.startsWith('Пип не отвечает')) state('По Bluetooth', true);
   try {
-  if (l.startsWith('@S ')) {
-    const s = JSON.parse(l.slice(3));
-    $('mood').textContent = s.m;
-    $('bat').textContent = s.bat >= 0 ? `${s.bat}%${s.ch ? ' · заряжается' : ''}` : '—';
+  if (l.startsWith('@S ') || holdS) {
+    if (l.startsWith('@S ')) holdS = l;
+    else if (holdS) holdS += l;
+    try {
+      const s = JSON.parse(holdS.slice(3));
+      holdS = '';
+      $('mood').textContent = s.m;
+      $('bat').textContent = s.bat >= 0 ? `${s.bat}%${s.ch ? ' · заряжается' : ''}` : '—';
+    } catch (e) {
+      if (holdS.length > 1600) holdS = '';
+      return;
+    }
   } else if (l.startsWith('@U ')) {
     if (studyWait) { const f = studyWait; studyWait = null; f(l.slice(3).trim()); }
   } else if (l.startsWith('@C ')) { cfg = JSON.parse(l.slice(3)); fill(); }

@@ -2,7 +2,7 @@
 """Smoke check of the headless simulator: Pip follows the finger and the tilt, stays inside the round screen,
 and every reaction fires from its real input path (touch, accelerometer, buttons).
 Usage: python3 sim/check.py [path/to/pipsim]"""
-import os, re, subprocess, sys, tempfile
+import json, os, re, subprocess, sys, tempfile
 from PIL import Image
 
 sim = sys.argv[1] if len(sys.argv) > 1 else "build/pipsim"
@@ -553,6 +553,24 @@ curse = loudness("0:nswearing", 11, [(0, 0.5), (1.2, 4.8), (5.0, 5.5), (6.2, 9.8
 ok &= check("swearing: one curse and its beep every 5 s, quiet between", min(curse[0::2]) > 1000 and max(curse[1::2]) < 50, curse)
 muted = loudness("0.01:H0 0.2:ocare 0.5:d378,366 0.55:u 1:B 1.4:B 2:d233,233 2.05:u", 2.6, [(2.05, 2.4)])[0]
 ok &= check("sound off in the care app mutes him", muted < 50, muted)
+
+# the cable panel: @S and @C from the sim, including a status line split by a log line
+panel = subprocess.run([sim, "--panel"], check=True, capture_output=True, text=True).stdout.splitlines()
+sline = next(l for l in panel if l.startswith("@S "))
+cline = next(l for l in panel if l.startswith("@C "))
+hold, parsed = "", None
+for piece in (sline[:12], "I (1) log: split\n", sline[12:]):
+    for l in piece.splitlines():
+        if l.startswith("@S ") or hold:
+            hold = l if l.startswith("@S ") else hold + l
+            try:
+                parsed = json.loads(hold[3:])
+                hold = ""
+            except json.JSONDecodeError:
+                pass
+cfg = json.loads(cline[3:])
+ok &= check("panel reads mood, battery and firmware from the sim serial lines",
+            parsed and parsed.get("m") and parsed.get("bat") == 82 and cfg.get("ver") == "sim", (parsed, cfg, panel))
 
 # Quick QR: every code on screen must scan back to its link (a phone camera's job, done by OpenCV)
 try:
