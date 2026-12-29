@@ -14,6 +14,7 @@
 #include "weather.h"
 #include "crash.h"
 #include "esp_app_desc.h"
+#include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include <stdio.h>
@@ -49,7 +50,7 @@ static void fill(pip_dev_t *d)
     snprintf(d->react, sizeof d->react, "%s", in.reaction ? in.reaction : "");
     memset(d->fw, 0, sizeof d->fw);
     if (app && app->version[0]) memcpy(d->fw, app->version, sizeof d->fw - 1);
-    else memcpy(d->fw, "1.6.7", 5);
+    else memcpy(d->fw, "1.6.8", 5);
     memset(d->crash, 0, sizeof d->crash);
     if (pip_crash_text()) memcpy(d->crash, pip_crash_text(), sizeof d->crash - 1);
     if (weather_has() && weather_get() && weather_get()->loc[0]) {
@@ -69,7 +70,7 @@ static void push(const pip_dev_t *d)
     phone_set_privacy(d->privacy);
     voice_set_volume(d->vol / 100.0f);
     shell_set_click(d->click);
-    settings_save();
+    settings_save_later(); /* NVS disables the cache; commit after the last change, not under the finger */
 }
 
 static void send_state(const pip_dev_t *d)
@@ -93,6 +94,7 @@ void piplink_line(const char *line)
 {
     pip_cmd_t c;
     pip_dev_t d;
+    int64_t t0 = esp_timer_get_time();
     int pr = pipproto_parse(line, &c);
     if (pr == 0) return;
     if (pr < 0) { ack("?", 0); return; }
@@ -125,8 +127,9 @@ void piplink_line(const char *line)
     }
     fill(&d);
     ui_unlock();
+    ESP_LOGI("p1", "applied %s in %u us", c.op, (unsigned)(esp_timer_get_time() - t0));
     ack(c.op, 1);
-    send_state(&d);
+    if (!strcmp(c.op, "get_state")) send_state(&d);
 }
 
 static char note_mood[24], sent_mood[24];

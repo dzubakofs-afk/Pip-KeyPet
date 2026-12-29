@@ -36,6 +36,12 @@ class BackTest {
         rule.waitForIdle()
         rule.onNodeWithText("дом").assertIsDisplayed()
 
+        rule.onNodeWithTag("tab-weather").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("На Пипе ещё нет сводки").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithTag("tab-home").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("дом").assertIsDisplayed()
         leaveTab("weather", "На Пипе ещё нет сводки")
         leaveTab("look", "Оформление")
         leaveTab("games", "Шарик")
@@ -43,7 +49,7 @@ class BackTest {
 
         rule.onNodeWithText("О Пипе").performScrollTo().performClick()
         rule.waitForIdle()
-        rule.onNodeWithText("Прошивка 1.6.7").assertIsDisplayed()
+        rule.onNodeWithText("Прошивка 1.6.8").assertIsDisplayed()
         rule.onNodeWithContentDescription("назад").performClick()
         rule.waitForIdle()
         rule.onNodeWithText("дом").performScrollTo().assertIsDisplayed()
