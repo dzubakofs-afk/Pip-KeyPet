@@ -310,6 +310,22 @@ _, st = run("0.2:Y1 0.5:P 1.0:d400,196 1.15:m280,196 1.3:m140,196 1.45:u", 2.3, 
 ok &= check("carousel drag stays on the icon it reached", st.get("screen") == "menu" and st.get("focus") == "2", st)
 _, st = run("0.01:H0 0.3:P 1.0:d330,330 1.15:m240,240 1.3:m160,170 1.45:u", 2.4, "hex-drag")
 ok &= check("honeycomb drag stays off the clock", st.get("screen") == "menu" and st.get("focus") not in (None, "0"), st)
+def weather_gap(events, secs):
+    path = os.path.join(tmp, "wx.png")
+    subprocess.run([sim, "--out", path, "--secs", str(secs), "--events", events], check=True, capture_output=True)
+    im = Image.open(path).convert("RGB")
+    def cent(pred):
+        pts = [(x, y) for y in range(466) for x in range(0, 466, 2) if pred(im.getpixel((x, y)))]
+        if len(pts) < 8: return None
+        return sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
+    wx = cent(lambda p: 40 <= p[0] <= 140 and p[1] >= 140 and p[2] >= 180 and p[2] > p[1] + 20 and p[0] < p[1])
+    hg = cent(lambda p: p[0] > 180 and 70 < p[1] < 180 and p[2] < 80)
+    if not wx or not hg: return None
+    return ((wx[0] - hg[0]) ** 2 + (wx[1] - hg[1]) ** 2) ** 0.5
+gap0 = weather_gap("0.05:H0 0.1:w1 0.2:P", 1.2)
+gap1 = weather_gap("0.05:H0 0.1:w1 0.2:P 0.4:d280,300 0.55:m250,280 0.7:m230,265 0.85:u", 2.2)
+ok &= check("honeycomb weather cell stays beside the hourglass after a fling",
+            gap0 and gap1 and abs(gap0 - gap1) < 12, (gap0, gap1))
 _, st = run("0.05:Y0 0.2:P 0.8:d233,233 0.9:u", 1.7, "hex-tap-clock")
 ok &= check("honeycomb tap centre opens the clock", st.get("screen") == "clock", st)
 _, st = run("0.05:Y0 0.3:P 1.0:d171,125 1.1:u", 1.8, "hex-tap-care")

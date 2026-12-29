@@ -662,11 +662,12 @@ static void cell_show(int c, int bucket, int px, int py)
     if (cell_bucket[c] != bucket) {
         cell_bucket[c] = (int8_t)bucket;
         lv_image_set_src(img, cellb[c][bucket]);
-        lv_obj_set_size(img, side, side);
         lv_image_set_pivot(img, side / 2, side / 2);
         lv_image_set_scale(img, 256);
         lv_obj_set_style_opa(img, LV_OPA_COVER, 0);
     }
+    /* size and place every time: a bucket change that kept the old corner left the disc off its seat */
+    if (lv_obj_get_width(img) != side || lv_obj_get_height(img) != side) lv_obj_set_size(img, side, side);
     if (lv_obj_get_x(img) != px || lv_obj_get_y(img) != py) lv_obj_set_pos(img, px, py);
 }
 
