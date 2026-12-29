@@ -956,9 +956,12 @@ static void refr_cb(lv_event_t *e)
     }
 }
 
+static void ble_later(void *arg);
+
 void app_main(void)
 {
     crash_boot();
+    crash_stage("boot");
     pm_start();
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
@@ -1014,18 +1017,36 @@ void app_main(void)
     if (xTaskCreate(sensors_task, "sensors", 6144, NULL, 5, NULL) != pdPASS) ESP_LOGE(TAG, "task FAILED: sensors");
     if (xTaskCreate(audio_task, "audio", 4096, NULL, 6, NULL) != pdPASS) ESP_LOGE(TAG, "task FAILED: audio");
     debug_start();
-    ble_start();
-    {
-        unsigned free_in = (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-        unsigned big = (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
-        ESP_LOGI(TAG, "boot ram: internal free %u largest %u  lvgl %d sensors %u audio %u debug %u blecmd %u nimble %u",
-                 free_in, big, pip_lvgl_stack_free(),
-                 (unsigned)uxTaskGetStackHighWaterMark(xTaskGetHandle("sensors")),
-                 (unsigned)uxTaskGetStackHighWaterMark(xTaskGetHandle("audio")),
-                 (unsigned)uxTaskGetStackHighWaterMark(xTaskGetHandle("debug")),
-                 (unsigned)uxTaskGetStackHighWaterMark(xTaskGetHandle("blecmd")),
-                 (unsigned)uxTaskGetStackHighWaterMark(xTaskGetHandle("nimble_host")));
-        if (free_in < 24576 || big < 8192)
-            ESP_LOGE(TAG, "boot ram FAILED: internal free %u largest %u, need 24576 and 8192", free_in, big);
+    crash_stage("face");
+    if (xTaskCreate(ble_later, "blelate", 4096, NULL, 3, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "task FAILED: blelate");
+        ble_hold(ESP_ERR_NO_MEM);
     }
+}
+
+static void ble_later(void *arg)
+{
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(4000)); /* the face is already on screen */
+    unsigned free_in = (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    unsigned dma = (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA);
+    unsigned big = (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    ESP_LOGI(TAG, "BLE later: internal %u dma %u largest %u skip %d", free_in, dma, big, crash_skip_ble());
+    if (crash_skip_ble()) {
+        ESP_LOGE(TAG, "BLE skipped: previous crash was %s", pip_crash_text());
+        ble_hold(1);
+        vTaskDelete(NULL);
+    }
+    if (free_in < 32768 || big < 12288 || dma < 4096) {
+        ESP_LOGE(TAG, "BLE skipped: heap internal %u dma %u largest %u", free_in, dma, big);
+        ble_hold(ESP_ERR_NO_MEM);
+        vTaskDelete(NULL);
+    }
+    ble_start();
+    vTaskDelay(pdMS_TO_TICKS(8000));
+    crash_stage("run");
+    ESP_LOGI(TAG, "BLE stacks: nimble %u blecmd %u",
+             (unsigned)uxTaskGetStackHighWaterMark(xTaskGetHandle("nimble_host")),
+             (unsigned)uxTaskGetStackHighWaterMark(xTaskGetHandle("blecmd")));
+    vTaskDelete(NULL);
 }

@@ -18,6 +18,7 @@
    neither notifications nor music is a computer too, and a computer once seen is known by its address.
    Everything the UI sees goes through phone.h, like the simulator's fake phone. */
 #include "board.h"
+#include "crash.h"
 #include "pipproto.h"
 #include "pairstate.h"
 #include "pipadv.h"
@@ -900,7 +901,7 @@ static void gb_hello(void)
     bool ch = false;
     int pct = shell_battery_level(&ch);
     char line[72];
-    gb_send("{\"t\":\"ver\",\"fw\":\"1.6.4\",\"hw\":\"Pip\"}\r\n");
+    gb_send("{\"t\":\"ver\",\"fw\":\"1.6.5\",\"hw\":\"Pip\"}\r\n");
     snprintf(line, sizeof line, "{\"t\":\"status\",\"bat\":%d,\"chg\":%d}\r\n", pct < 0 ? 0 : pct, ch ? 1 : 0);
     gb_send(line);
 }
@@ -1401,6 +1402,7 @@ static void bt_query(phone_bt_t *s)
     uint8_t addr[6] = {0};
     s->ble_err = ble_init_err;
     if (ble_init_err) snprintf(s->addr, sizeof s->addr, "ошибка");
+    if (ble_init_err || crash_skip_ble()) snprintf(s->note, sizeof s->note, "BLE ошибка · %.48s", pip_crash_text());
     else if (!ble_hs_synced() || ble_hs_id_copy_addr(b.own_addr, addr, NULL) != 0) snprintf(s->addr, sizeof s->addr, "нет адреса");
     else snprintf(s->addr, sizeof s->addr, "%02X:%02X:%02X:%02X:%02X:%02X", addr[5], addr[4], addr[3], addr[2], addr[1], addr[0]);
 }
@@ -1598,7 +1600,11 @@ void ble_start(void)
     uuid(&NUS, "6e400001-b5a3-f393-e0a9-e50e24dcca9e");
     uuid(&NUS_RX, "6e400002-b5a3-f393-e0a9-e50e24dcca9e"); /* Gadgetbridge writes here */
     uuid(&NUS_TX, "6e400003-b5a3-f393-e0a9-e50e24dcca9e"); /* we notify; Gadgetbridge calls this RX */
-    ESP_LOGI(TAG, "BLE init: internal free %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    crash_stage("ble:init");
+    ESP_LOGI(TAG, "BLE init: internal free %u dma %u largest %u",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
     esp_err_t nrc = nimble_port_init();
     ESP_LOGI(TAG, "nimble_port_init rc=%d", (int)nrc);
     if (nrc != ESP_OK) {
@@ -1638,6 +1644,7 @@ void ble_start(void)
     ble_svc_gatt_init();
     ble_svc_gap_device_name_set("Pip");
     ble_svc_gap_device_appearance_set(0x03C1); /* keyboard */
+    crash_stage("ble:gatt");
     int gatt_rc = ble_gatts_count_cfg(services);
     ESP_LOGI(TAG, "gatt count rc=%d", gatt_rc);
     if (!gatt_rc) gatt_rc = ble_gatts_add_svcs(services);
@@ -1646,12 +1653,14 @@ void ble_start(void)
         ble_init_err = gatt_rc;
         ESP_LOGE(TAG, "BLE init FAILED: GATT services %d", gatt_rc);
     }
+    crash_stage("ble:bonds");
     ble_store_config_init(); /* bonds in NVS: pair once */
     phone_on_command(command);
     phone_on_bt(bt_query, bt_act);
     phone_on_host(host_cmd);
     phone_on_os(ble_os_changed);
     hosts_load(); /* the computers we know */
+    crash_stage("ble:host");
     nimble_port_freertos_init(host_task);
     if (!xTaskGetHandle("nimble_host")) {
         ble_init_err = ESP_ERR_NO_MEM;
@@ -1662,4 +1671,12 @@ void ble_start(void)
     else if (xTaskCreate(cmd_worker, "blecmd", 6144, NULL, 5, &cmd_task) != pdPASS)
         ESP_LOGE(TAG, "BLE init FAILED: blecmd task");
     up = true;
+    crash_stage("ble:up");
+}
+
+void ble_hold(int err)
+{
+    ble_init_err = err ? err : 1;
+    phone_on_bt(bt_query, bt_act);
+    crash_stage("nobic");
 }
