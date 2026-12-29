@@ -129,6 +129,7 @@ static void run_event(const char *ev)
     else if (ev[0] == 'n' && pip_find_mood(ev + 1) >= 0) pip_set_mood(pip_find_mood(ev + 1));
     else if (ev[0] == 'A') pip_auto(true);
     else if (ev[0] == 'U') pip_wake_up();
+    else if (ev[0] == 'z') pip_power(atoi(ev + 1)); /* seconds until the screen sleeps */
     else if (ev[0] == 'D') pip_dev(atoi(ev + 1) != 0); /* D1: developer mode on */
     else if (ev[0] == 'q') { /* the reading sample, original case, so a font change is visible */
         static const char text[] = "Привет, Мир. Абвгд абвгд ABC abc";
@@ -323,7 +324,14 @@ int main(int argc, char **argv)
         }
         float sx = shaking ? 2.5f * sinf(ts * 2 * 3.14159f * 7) : 0;
         float wy = walking ? (walk_g ? walk_g : 0.35f) * sinf(ts * 2 * 3.14159f * 1.8f) : 0; /* along gravity: held upright */
-        shell_imu(acc[0] + sx, acc[1] + wy, acc[2], dt > 0 ? dt : 1.0f / fps);
+        static bool was_on = true;
+        static float shock;
+        bool on = pip_display_on();
+        if (was_on != on) shock = 0.25f, pip_imu_hold(0.35f); /* the board changes IMU rate when the screen sleeps or wakes */
+        was_on = on;
+        float ax = acc[0] + sx, ay = acc[1] + wy, az = acc[2];
+        if (shock > 0) { shock -= dt > 0 ? dt : 0; ax = 0.85f, ay = 0.15f, az = 0.50f; } /* the step the mode switch makes */
+        shell_imu(ax, ay, az, dt > 0 ? dt : 1.0f / fps);
         shell_gyro(gyro[0], gyro[1], gyro[2], dt > 0 ? dt : 1.0f / fps);
         if (boot_hold > 0 && (boot_hold -= dt) <= 0) shell_button_up(PIP_BTN_BOOT);
         fake_mic(dt);
@@ -357,9 +365,9 @@ int main(int argc, char **argv)
     int base = pet_mood_why(pip_pet(), 0, &why);
     char items[320];
     shell_menu_items(items, sizeof items);
-    printf("status: mood=%s reaction=%s steps=%d face_down=%d asleep=%d auto=%d screen=%s theme=%d menu=%d focus=%d phone=%s shots=%d base=%s why=%d.%d display=%d eco=%d mic=%d %s wx=%d feel=%d stale=%d items=%s gaps=%d\n",
+    printf("status: mood=%s reaction=%s steps=%d face_down=%d asleep=%d auto=%d screen=%s theme=%d menu=%d focus=%d phone=%s shots=%d base=%s why=%d.%d display=%d eco=%d mic=%d %s wx=%d feel=%d stale=%d items=%s gaps=%d level=%d\n",
            in.mood, in.reaction, in.steps, in.face_down, in.asleep, in.auto_mood, shell_where(), theme_index(),
            shell_menu_style(), shell_menu_focus(), *fake_phone_last() ? fake_phone_last() : "-", fake_phone_shots(), pip_mood_name(base), why.kind, why.which, pip_display_on(), pip_eco_on(), pip_mic_wanted(),
-           fake_host_report(), weather_kind(), weather_feel(), weather_stale(), items, shell_menu_gaps());
+           fake_host_report(), weather_kind(), weather_feel(), weather_stale(), items, shell_menu_gaps(), pip_display_level());
     return pclose(ff) ? 1 : 0;
 }

@@ -525,7 +525,7 @@ static void sensors_task(void *arg)
         if (quiet != ble_off) ble_off = quiet, ble_quiet(quiet);
         if (lit_held != (panel_want > 0)) {
             lit_held = panel_want > 0, pm_lit(lit_held);
-            if (imu) qmi_doze(!lit_held), pip_imu_hold(0.5f);
+            if (imu) qmi_doze(!lit_held), pip_imu_hold(0.35f); /* the mode switch itself is not a pick-up */
             ble_doze(!lit_held);
         }
         lit += panel_want > 0, ticks++;

@@ -346,8 +346,8 @@ bool pip_display_on(void) { return !s.dark; }
 #define DIM_BEFORE_S 5.0f
 static struct {
     int after;      /* seconds to sleep, 0 = never */
-    float idle, lp[3], g[3];
-    bool dozed, dim, hold;
+    float idle, lp[3], g[3], settle, quiet;
+    bool dozed, dim, hold, base_ok;
 } pw = {.after = 30};
 void pip_power(int seconds) { pw.after = seconds < 0 ? 0 : seconds, pw.idle = 0; }
 int pip_power_after(void) { return pw.after; }
@@ -431,19 +431,34 @@ void pip_key(char k)
     if (k == 'm') meet();
 }
 
-void pip_imu_hold(float seconds) { imu_hold(&s.imu, seconds); }
+void pip_imu_hold(float seconds) { imu_hold(&s.imu, seconds); pw.settle = seconds; pw.quiet = 0.6f; pw.base_ok = false; }
 
 void pip_imu(float ax, float ay, float az, float dt)
 {
+    bool was_down = s.imu.face_down, was_up = s.imu.upside;
     int ev = imu_feed(&s.imu, ax, ay, az, dt);
-    /* picked up? gravity, smoothed, against how he lay when he dozed off */
+    /* picked up? gravity, smoothed, against the pose captured after the sensor has settled */
     float k = fminf(1, dt * 5);
     pw.lp[0] += (ax - pw.lp[0]) * k, pw.lp[1] += (ay - pw.lp[1]) * k, pw.lp[2] += (az - pw.lp[2]) * k;
-    if (s.imu.energy > 0.35f) pw.idle = 0; /* handled, not just carried */
-    if (pw.dozed) {
+    if (pw.settle > 0) {
+        pw.settle -= dt;
+        ev = 0; /* the step of the mode switch is not a face turn, a shake, or a pick-up */
+        s.imu.face_down = was_down, s.imu.upside = was_up;
+    } else if (pw.dozed && !pw.base_ok) {
+        pw.quiet -= dt; /* let the smoothed gravity finish moving, then take that as the pose he sleeps in */
+        if (pw.quiet <= 0) memcpy(pw.g, pw.lp, sizeof pw.g), pw.base_ok = true;
+    } else if (pw.dozed && pw.base_ok) {
         float d = pw.lp[0] * pw.g[0] + pw.lp[1] * pw.g[1] + pw.lp[2] * pw.g[2];
         float n = sqrtf((pw.lp[0] * pw.lp[0] + pw.lp[1] * pw.lp[1] + pw.lp[2] * pw.lp[2]) * (pw.g[0] * pw.g[0] + pw.g[1] * pw.g[1] + pw.g[2] * pw.g[2]));
         if (n > 0.1f && d / n < 0.906f) light_up(); /* turned more than 25 degrees */
+    } else if (!pw.dozed && !pw.hold) {
+        /* awake: only a real turn resets the idle timer. Noise and the dim step do not. */
+        static float pose[3];
+        static bool have;
+        if (!have) memcpy(pose, pw.lp, sizeof pose), have = true;
+        float d = pw.lp[0] * pose[0] + pw.lp[1] * pose[1] + pw.lp[2] * pose[2];
+        float n = sqrtf((pw.lp[0] * pw.lp[0] + pw.lp[1] * pw.lp[1] + pw.lp[2] * pw.lp[2]) * (pose[0] * pose[0] + pose[1] * pose[1] + pose[2] * pose[2]));
+        if (n > 0.1f && d / n < 0.906f) pw.idle = 0, memcpy(pose, pw.lp, sizeof pose);
     }
     if (!FEAT(PIP_F_FACEDOWN)) ev &= ~(IMU_FACE_DOWN | IMU_FACE_UP);
     if (ev & IMU_FACE_DOWN) { react(PIP_ASLEEP, INFINITY, "face down"); pet_event(&s.pet, PET_SLEEP); s.dark_in = DARK_AFTER_S; }
@@ -593,8 +608,7 @@ static void power(float dt)
     if (s.dark || pw.after <= 0) { pw.dim = false; return; }
     pw.dim = pw.idle > pw.after - fminf(DIM_BEFORE_S, pw.after * 0.5f);
     if (pw.idle > pw.after) {
-        s.dark = true, pw.dozed = true, pw.dim = false;
-        memcpy(pw.g, pw.lp, sizeof pw.g);
+        s.dark = true, pw.dozed = true, pw.dim = false, pw.base_ok = false; /* baseline waits until the IMU has settled */
     }
 }
 
