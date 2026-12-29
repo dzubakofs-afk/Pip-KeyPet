@@ -202,6 +202,12 @@ static float glyph(int icon, float x, float y)
     case ICON_MINE: { /* a round mine and a short fuse */
         return fminf(circle(x, y, 0, 4, 20), fminf(segment(x, y, 10, -14, 20, -28, 3), circle(x, y, 22, -32, 4)));
     }
+    case ICON_TETRIS: { /* a T of three blocks and one beside it */
+        float a = box(x, y + 10, 22, 8, 2);
+        float b = box(x, y - 8, 8, 12, 2);
+        float c = box(x + 16, y - 8, 8, 8, 2);
+        return fminf(a, fminf(b, c));
+    }
     case ICON_WEATHER: { /* a sun peeking from a cloud */
         float sun = circle(x, y, 10, -8, 12);
         float cloud = fminf(circle(x, y, -8, 6, 14), circle(x, y, 10, 8, 12));

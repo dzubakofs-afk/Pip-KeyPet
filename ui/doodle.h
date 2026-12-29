@@ -7,7 +7,7 @@ void doodle_rain_cloud(uint32_t *px, int w, int h); /* dark rain cloud, about 17
 /* App icons, about 150x150: a glass disc with a white symbol, a thin line drawing, or a mosaic of cells */
 enum { ICON_STYLE_GLASS, ICON_STYLE_OUTLINE, ICON_STYLE_BLOCKS };
 enum { ICON_CLOCK, ICON_TIMER, ICON_TORCH, ICON_QR, ICON_PIP, ICON_GAME, ICON_BELL, ICON_MUSIC, ICON_CAMERA,
-       ICON_STOPWATCH, ICON_BADGE, ICON_THEME, ICON_NOISE, ICON_XO, ICON_EIGHT, ICON_COIN, ICON_DICE, ICON_MAZE, ICON_REMOTE, ICON_BT, ICON_STUDY, ICON_SNAKE, ICON_MINE, ICON_WEATHER, ICON_COUNT };
+       ICON_STOPWATCH, ICON_BADGE, ICON_THEME, ICON_NOISE, ICON_XO, ICON_EIGHT, ICON_COIN, ICON_DICE, ICON_MAZE, ICON_REMOTE, ICON_BT, ICON_STUDY, ICON_SNAKE, ICON_MINE, ICON_WEATHER, ICON_TETRIS, ICON_COUNT };
 void doodle_icon(int icon, int style, uint32_t color, uint32_t ink, uint32_t line, uint32_t *px, int w, int h);
 /* Round disc in LVGL's RGB565A8: native RGB565, then an A8 plane (stride is the colour stride in bytes).
    shade 256 is the full app colour, less is mixed toward black. Alpha is 0 outside the disc and 255 inside,

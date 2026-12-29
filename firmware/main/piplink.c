@@ -10,6 +10,7 @@
 #include "charge.h"
 #include "snake.h"
 #include "mine.h"
+#include "tetris.h"
 #include "weather.h"
 #include "crash.h"
 #include "esp_app_desc.h"
@@ -39,6 +40,7 @@ static void fill(pip_dev_t *d)
     d->click = shell_click();
     d->snake = snake_best();
     d->mine = mine_best();
+    d->tetris = tetris_best();
     d->maze = app_maze_level();
     d->bat = shell_battery_level(&ch);
     d->chg = ch ? 1 : 0;
@@ -47,7 +49,7 @@ static void fill(pip_dev_t *d)
     snprintf(d->react, sizeof d->react, "%s", in.reaction ? in.reaction : "");
     memset(d->fw, 0, sizeof d->fw);
     if (app && app->version[0]) memcpy(d->fw, app->version, sizeof d->fw - 1);
-    else memcpy(d->fw, "1.5.3", 5);
+    else memcpy(d->fw, "1.6.0", 5);
     memset(d->crash, 0, sizeof d->crash);
     if (pip_crash_text()) memcpy(d->crash, pip_crash_text(), sizeof d->crash - 1);
     if (weather_has() && weather_get() && weather_get()->loc[0]) {

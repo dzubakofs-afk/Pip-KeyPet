@@ -2,7 +2,7 @@ package pet.keypip
 
 /** Same flat JSON the firmware's pipproto.c speaks. Version 1. */
 data class PipState(
-    val fw: String = "1.5.2",
+    val fw: String = "1.6.0",
     val mood: String = "content",
     val react: String = "",
     val bat: Int = -1,
@@ -18,6 +18,7 @@ data class PipState(
     val click: Boolean = true,
     val snake: Int = 0,
     val mine: Int = 0,
+    val tetris: Int = 0,
     val maze: Int = 1,
     val heap: Int = 0,
     val crash: String = "",
@@ -51,11 +52,11 @@ object Protocol {
         fun i(k: String, d: Int) = intField(json, k) ?: d
         fun s(k: String, d: String) = strField(json, k) ?: d
         return PipState(
-            fw = s("fw", "1.5.2"), mood = s("mood", "content"), react = s("react", ""),
+            fw = s("fw", "1.6.0"), mood = s("mood", "content"), react = s("react", ""),
             bat = i("bat", -1), chg = i("chg", 0) != 0, bright = i("bright", 80), power = i("power", 30),
             eco = i("eco", 0) != 0, chime = i("chime", 1) != 0, theme = i("theme", 1), menu = i("menu", 2),
             privacy = i("privacy", 1), vol = i("vol", 70), click = i("click", 1) != 0,
-            snake = i("snake", 0), mine = i("mine", 0), maze = i("maze", 1), heap = i("heap", 0),
+            snake = i("snake", 0), mine = i("mine", 0), maze = i("maze", 1), tetris = i("tetris", 0), heap = i("heap", 0),
             crash = s("crash", ""), loc = s("loc", ""),
         )
     }

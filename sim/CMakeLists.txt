@@ -10,7 +10,7 @@ add_subdirectory(../third_party/lvgl lvgl)
 file(GLOB THEME_FONTS ../ui/fonts/font_*_*.c)
 set(UI ../ui/face.c ../ui/imu.c ../ui/pip.c ../ui/doodle.c ../ui/pet.c ../ui/shell.c ../ui/apps.c ../ui/voice.c ../ui/profile.c
        ../ui/theme.c ../ui/phone.c ../ui/mic.c ../ui/maze.c ../ui/study.c ../ui/charge.c ../ui/charge_pcm.c
-       ../ui/snake.c ../ui/snake_ui.c ../ui/mine.c ../ui/mine_ui.c ../ui/weather.c ../ui/weather_ui.c ../ui/hud.c ../ui/gbjson.c ../ui/ring.c ${THEME_FONTS})
+       ../ui/snake.c ../ui/snake_ui.c ../ui/mine.c ../ui/mine_ui.c ../ui/tetris.c ../ui/tetris_ui.c ../ui/weather.c ../ui/weather_ui.c ../ui/hud.c ../ui/gbjson.c ../ui/ring.c ${THEME_FONTS})
 
 # the owner's own extras, kept out of the public repo (private/ is gitignored): the AITU mark on the badge
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../private/aitu_mark.c)
@@ -47,7 +47,8 @@ else()
     add_executable(imu_test imu_test.c ../ui/imu.c)
     add_executable(pair_test pair_test.c ../ui/pairstate.c)
     add_executable(adv_test adv_test.c ../ui/pipadv.c)
-    foreach(t snake_test mine_test charge_test weather_test gbjson_test ring_test pipproto_test pmu_test ble_stress imu_test pair_test adv_test)
+    add_executable(tetris_test tetris_test.c ../ui/tetris.c)
+    foreach(t snake_test mine_test charge_test weather_test gbjson_test ring_test pipproto_test pmu_test ble_stress imu_test pair_test adv_test tetris_test)
         target_include_directories(${t} PRIVATE ../ui)
         target_link_libraries(${t} PRIVATE m)
     endforeach()
