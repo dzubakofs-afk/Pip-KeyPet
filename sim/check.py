@@ -296,7 +296,8 @@ for name, note in (("snake_test", "snake grows, ignores a U-turn, dies on a wall
                    ("pmu_test", "6 s power-off bits and charge-status bits"),
                    ("ble_stress", "P1 survives a tiny MTU, a huge MTU, garbage and a drop mid-line"),
                    ("imu_test", "rest, taps and walking never shake; a real shake does"),
-                   ("pair_test", "pairing window, full bonds, phone forgot, reconnect")):
+                   ("pair_test", "pairing window, full bonds, phone forgot, reconnect"),
+                   ("adv_test", "advertising carries Pip, the UART UUID and the Pi marker, and fits in 31 bytes")):
     r = subprocess.run([os.path.join(os.path.dirname(sim), name)], capture_output=True, text=True)
     ok &= check(note + f" ({name})", r.returncode == 0, (r.stderr or r.stdout).strip())
 _, st = run("0.2:w1", 1.2)

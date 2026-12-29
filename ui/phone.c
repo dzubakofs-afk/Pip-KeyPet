@@ -1354,7 +1354,7 @@ void phone_remote_button_up(int id) /* the bottom key let go: quick, the slide b
 static struct {
     void (*query)(phone_bt_t *);
     void (*act)(int);
-    lv_obj_t *scr, *rows[3][3], *info, *forget; /* per row: the name, a line, the phone's second line */
+    lv_obj_t *scr, *rows[3][3], *info, *forget, *addr; /* per row: the name, a line, the phone's second line */
     lv_timer_t *timer;
     uint32_t forget_at; /* the first tap on "забыть всё": a second within 3 s does it */
 } bt;
@@ -1403,6 +1403,7 @@ static void bt_update(lv_timer_t *t)
     else
         snprintf(i, sizeof i, "виден новым: нет · сопряжено: %d · %s%s", s.bonds, s.addr, unknown ? " · кто-то опознаётся" : "");
     lv_label_set_text(bt.info, th_label(i));
+    if (bt.addr) lv_label_set_text(bt.addr, s.addr[0] ? s.addr : "--");
     if (bt.forget_at && lv_tick_elaps(bt.forget_at) > 3000)
         bt.forget_at = 0, lv_label_set_text(lv_obj_get_child(bt.forget, 0), th_label("забыть всё"));
 }
@@ -1422,6 +1423,7 @@ void phone_bt_open(lv_obj_t *scr)
 {
     bt.scr = scr, bt.forget_at = 0;
     th_header(scr, "пип-01 // bluetooth", 40);
+    bt.addr = th_text_at(scr, th->body ? th->body : th->small, th->text, "", -1, 246);
     static const int top[3] = {78, 160, 218}; /* the phone's row has a second line */
     for (int r = 0; r < 3; r++) {
         bt.rows[r][0] = th_text_at(scr, th->small, th->text, "", 66, top[r]);

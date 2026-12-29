@@ -166,8 +166,20 @@ fun PairScreen(phase: Phase, devices: List<Seen>, log: String, onScan: () -> Uni
             Phase.Lost -> "Связь пропала. Журнал ниже можно скопировать."
         }
         CardBox { Text(text, color = Ink) }
+        var pending by remember { mutableStateOf<String?>(null) }
         devices.sortedByDescending { it.rssi }.forEach { d ->
-            Text("${if (d.pip) "Пип · " else ""}${d.name}  ${d.rssi} дБм  ${d.address}", color = if (d.pip) Acc else Ink, modifier = Modifier.fillMaxWidth().clickable { onPick(d.address) }.padding(vertical = 8.dp))
+            Text(
+                "${if (d.pip) "Пип · " else ""}${d.name}  ${d.rssi} дБм  ${d.address}",
+                color = if (d.pip) Acc else Dim,
+                modifier = Modifier.fillMaxWidth().clickable {
+                    if (d.pip) onPick(d.address) else pending = d.address
+                }.padding(vertical = 8.dp),
+            )
+        }
+        pending?.let { addr ->
+            Text("Это не Пип: $addr. Подключить всё равно?", color = Ink)
+            OutlinedButton(onClick = { pending = null; onPick(addr) }, modifier = Modifier.fillMaxWidth()) { Text("Подключить чужое устройство") }
+            OutlinedButton(onClick = { pending = null }, modifier = Modifier.fillMaxWidth()) { Text("Отмена") }
         }
         var mac by remember { mutableStateOf("") }
         TextField(mac, { mac = it }, label = { Text("адрес с экрана Пипа") }, modifier = Modifier.fillMaxWidth())
