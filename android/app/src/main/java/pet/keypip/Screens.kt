@@ -1,5 +1,11 @@
 package pet.keypip
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -12,54 +18,105 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AcUnit
+import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.BatteryFull
+import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Casino
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Gesture
+import androidx.compose.material.icons.filled.Paid
+import androidx.compose.material.icons.filled.Route
+import androidx.compose.material.icons.filled.ViewModule
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.Grain
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.Thunderstorm
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.WaterDrop
+import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material.icons.outlined.Brightness6
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-val Ink = Color(0xFFE8E6E1)
-val Dim = Color(0xFFA3A09A)
-val Bg = Color(0xFF09090A)
-val Card = Color(0xFF141416)
+val Ink = Color(0xFFF3F0EA)
+val Dim = Color(0xFFB0ACA4)
+val Bg = Color(0xFF0B0B0D)
+val Card = Color(0xFF17171B)
 val Acc = Color(0xFFFF5A1F)
 val Good = Color(0xFF30D158)
+
+data class ForecastDay(val label: String, val hi: Int, val lo: Int, val code: Int)
+
+data class WeatherNow(
+    val city: String = "",
+    val temp: Int? = null,
+    val code: Int = 800,
+    val hum: Int = 0,
+    val days: List<ForecastDay> = emptyList(),
+)
 
 enum class Dest { Pair, Home, Weather, Look, Games, Settings, About }
 
@@ -76,85 +133,182 @@ fun moodRu(m: String) = when (m) {
     else -> if (m.isBlank()) "рядом" else m
 }
 
+fun moodGlow(m: String) = when (m) {
+    "happy", "love", "pet" -> Color(0xFFFFB15A)
+    "sad", "gloomy", "lonely" -> Color(0xFF6EA8FF)
+    "angry", "rage" -> Color(0xFFFF5A5A)
+    "asleep", "sleepy" -> Color(0xFF8B86C9)
+    "surprised", "shocked", "amazed", "find" -> Color(0xFFFFE08A)
+    else -> Color(0xFFFF8A4C)
+}
+
+fun skyName(code: Int) = when (code) {
+    in 200..299 -> "гроза"
+    in 300..399 -> "морось"
+    in 500..599 -> "дождь"
+    in 600..699 -> "снег"
+    in 700..799 -> "дымка"
+    800 -> "ясно"
+    else -> "облачно"
+}
+
+fun skyIcon(code: Int): ImageVector = when (code) {
+    in 200..299 -> Icons.Filled.Thunderstorm
+    in 300..599 -> Icons.Filled.Grain
+    in 600..699 -> Icons.Filled.AcUnit
+    in 700..799 -> Icons.Filled.WaterDrop
+    800 -> Icons.Filled.WbSunny
+    else -> Icons.Filled.Cloud
+}
+
+private val PipType = Typography(
+    headlineLarge = TextStyle(fontSize = 32.sp, fontWeight = FontWeight.SemiBold, color = Ink),
+    titleLarge = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Ink),
+    titleMedium = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.Medium, color = Ink),
+    bodyLarge = TextStyle(fontSize = 16.sp, color = Ink),
+    bodyMedium = TextStyle(fontSize = 14.sp, color = Dim),
+    labelLarge = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Ink),
+)
+
 @Composable
 fun PipTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme(
-        background = Bg, surface = Card, primary = Acc, onPrimary = Color.Black, onBackground = Ink, onSurface = Ink,
-    )) { Box(Modifier.fillMaxSize().background(Bg)) { content() } }
+    MaterialTheme(
+        colorScheme = darkColorScheme(
+            background = Bg, surface = Card, primary = Acc, onPrimary = Color.Black,
+            onBackground = Ink, onSurface = Ink, secondary = Dim,
+        ),
+        typography = PipType,
+    ) { Box(Modifier.fillMaxSize().background(Bg)) { content() } }
 }
 
 @Composable
 fun PipFace(mood: String, modifier: Modifier = Modifier) {
-    Canvas(modifier.clip(CircleShape).background(Color.Black)) {
+    val blink = rememberInfiniteTransition(label = "blink")
+    val lid by blink.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.08f,
+        animationSpec = infiniteRepeatable(tween(140, easing = LinearEasing, delayMillis = 2600), RepeatMode.Reverse),
+        label = "lid",
+    )
+    val glow = moodGlow(mood)
+    Canvas(modifier) {
         val w = size.width
+        drawCircle(Brush.radialGradient(listOf(glow.copy(alpha = 0.55f), Color.Transparent), radius = w * 0.62f), radius = w * 0.62f)
+        drawCircle(Color(0xFF050506), radius = w * 0.46f)
+        drawCircle(glow.copy(alpha = 0.35f), radius = w * 0.46f, style = androidx.compose.ui.graphics.drawscope.Stroke(width = w * 0.018f))
         val asleep = mood == "asleep" || mood == "sleepy"
         val sad = mood == "sad" || mood == "gloomy" || mood == "lonely"
         val angry = mood == "angry" || mood == "rage"
         val wow = mood == "surprised" || mood == "shocked" || mood == "amazed"
+        val open = if (asleep) 0.12f else lid
         val h = when {
-            asleep -> w * 0.05f
-            sad -> w * 0.16f
-            wow -> w * 0.28f
-            else -> w * 0.22f
-        }
-        val y = if (sad) w * 0.42f else w * 0.36f
-        val rw = if (wow) w * 0.18f else w * 0.14f
-        listOf(w * 0.28f, w * 0.58f).forEach { x ->
-            drawRoundRect(Color.White, Offset(x, y), Size(rw, h), CornerRadius(rw, rw))
+            asleep -> w * 0.035f
+            sad -> w * 0.15f
+            wow -> w * 0.26f
+            else -> w * 0.20f
+        } * open
+        val y = w * 0.40f
+        val rw = if (wow) w * 0.16f else w * 0.13f
+        listOf(w * 0.30f, w * 0.57f).forEach { x ->
+            drawRoundRect(Color.White, Offset(x, y), Size(rw, h.coerceAtLeast(w * 0.02f)), CornerRadius(rw, rw))
         }
         if (angry) {
-            drawLine(Acc, Offset(w * 0.26f, w * 0.30f), Offset(w * 0.44f, w * 0.36f), 6f)
-            drawLine(Acc, Offset(w * 0.74f, w * 0.30f), Offset(w * 0.56f, w * 0.36f), 6f)
+            drawLine(Acc, Offset(w * 0.28f, w * 0.34f), Offset(w * 0.44f, w * 0.40f), w * 0.025f, StrokeCap.Round)
+            drawLine(Acc, Offset(w * 0.72f, w * 0.34f), Offset(w * 0.56f, w * 0.40f), w * 0.025f, StrokeCap.Round)
         }
     }
 }
 
+data class TabSpec(val id: String, val label: String, val on: ImageVector, val off: ImageVector)
+
+val pipTabs = listOf(
+    TabSpec("home", "Дом", Icons.Filled.Home, Icons.Outlined.Home),
+    TabSpec("weather", "Погода", Icons.Filled.Cloud, Icons.Outlined.Cloud),
+    TabSpec("look", "Вид", Icons.Filled.Palette, Icons.Outlined.Palette),
+    TabSpec("games", "Игры", Icons.Filled.SportsEsports, Icons.Outlined.SportsEsports),
+    TabSpec("settings", "Настройки", Icons.Filled.Settings, Icons.Outlined.Settings),
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PipChrome(tab: String, showBack: Boolean, onBack: () -> Unit = {}, content: @Composable () -> Unit) {
-    val tabs = listOf("home" to "Дом", "weather" to "Погода", "look" to "Вид", "games" to "Игры", "settings" to "Настройки")
     Scaffold(containerColor = Bg, topBar = {
         if (showBack) TopAppBar(title = { Text("Пип") }, navigationIcon = {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "назад") }
         })
     }, bottomBar = {
-        NavigationBar {
-            tabs.forEach { (id, label) ->
-                NavigationBarItem(selected = id == tab, onClick = {}, icon = { Text(label.take(1)) }, label = { BarLabel(label) })
-            }
-        }
+        PipBar(tab) {}
     }) { pad -> Box(Modifier.padding(pad)) { content() } }
 }
 
 @Composable
-fun BarLabel(text: String) {
-    Text(text, fontSize = 10.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
+fun PipBar(tab: String, onTab: (String) -> Unit) {
+    NavigationBar(containerColor = Color(0xFF121216), tonalElevation = 0.dp) {
+        pipTabs.forEach { spec ->
+            val selected = spec.id == tab
+            NavigationBarItem(
+                modifier = Modifier.testTag("tab-${spec.id}"),
+                selected = selected,
+                onClick = { onTab(spec.id) },
+                icon = { Icon(if (selected) spec.on else spec.off, spec.label) },
+                label = { Text(spec.label, maxLines = 1, overflow = TextOverflow.Clip, fontSize = 11.sp) },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = Acc, selectedTextColor = Ink, indicatorColor = Acc.copy(alpha = 0.18f),
+                    unselectedIconColor = Dim, unselectedTextColor = Dim,
+                ),
+            )
+        }
+    }
 }
 
 @Composable
 fun Screen(title: String, content: @Composable () -> Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
-        Text(title, color = Acc, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
-        Spacer(Modifier.height(8.dp))
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp)) {
+        Text(title, style = MaterialTheme.typography.headlineLarge, modifier = Modifier.testTag("title-$title"))
+        Spacer(Modifier.height(16.dp))
         content()
+        Spacer(Modifier.height(24.dp))
     }
 }
 
 @Composable
-fun CardBox(content: @Composable () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).background(Card, RoundedCornerShape(16.dp)).padding(16.dp)) { content() }
+fun CardBox(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 8.dp).clip(RoundedCornerShape(24.dp)).background(Card).padding(20.dp),
+    ) { content() }
 }
 
 @Composable
 fun AccButton(text: String, onClick: () -> Unit) {
-    Button(onClick, colors = ButtonDefaults.buttonColors(containerColor = Acc, contentColor = Color.Black), modifier = Modifier.fillMaxWidth()) {
-        Text(text)
-    }
+    Button(
+        onClick,
+        colors = ButtonDefaults.buttonColors(containerColor = Acc, contentColor = Color.Black),
+        modifier = Modifier.fillMaxWidth().height(52.dp),
+        shape = RoundedCornerShape(16.dp),
+    ) { Text(text) }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PipSlider(value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit, onDone: () -> Unit) {
+    Slider(
+        value = value,
+        onValueChange = onChange,
+        onValueChangeFinished = onDone,
+        valueRange = range,
+        colors = SliderDefaults.colors(thumbColor = Acc, activeTrackColor = Acc, inactiveTrackColor = Color(0xFF2A2A30)),
+        thumb = {
+            Box(Modifier.size(22.dp).clip(CircleShape).background(Acc))
+        },
+        track = { state ->
+            SliderDefaults.Track(sliderState = state, colors = SliderDefaults.colors(activeTrackColor = Acc, inactiveTrackColor = Color(0xFF2A2A30)), drawStopIndicator = null)
+        },
+    )
 }
 
 @Composable
 fun PairScreen(phase: Phase, devices: List<Seen>, log: String, onScan: () -> Unit, onPick: (String) -> Unit, onDemo: () -> Unit) {
-    Screen("связь") {
+    Screen("Связь") {
         val text = when (phase) {
             Phase.Off -> "Bluetooth выключен. Включите его и вернитесь."
             Phase.NeedPermission -> "Нужно разрешение на устройства рядом. Без него поиск не начнётся."
@@ -165,16 +319,15 @@ fun PairScreen(phase: Phase, devices: List<Seen>, log: String, onScan: () -> Uni
             Phase.Connected -> "Пип на связи."
             Phase.Lost -> "Связь пропала. Журнал ниже можно скопировать."
         }
-        CardBox { Text(text, color = Ink) }
+        CardBox { Text(text, color = Ink, style = MaterialTheme.typography.bodyLarge) }
         var pending by remember { mutableStateOf<String?>(null) }
         devices.sortedByDescending { it.rssi }.forEach { d ->
-            Text(
-                "${if (d.pip) "Пип · " else ""}${d.name}  ${d.rssi} дБм  ${d.address}",
-                color = if (d.pip) Acc else Dim,
-                modifier = Modifier.fillMaxWidth().clickable {
+            CardBox {
+                Text("${if (d.pip) "Пип · " else ""}${d.name}", color = if (d.pip) Acc else Ink)
+                Text("${d.rssi} дБм  ${d.address}", color = Dim, modifier = Modifier.clickable {
                     if (d.pip) onPick(d.address) else pending = d.address
-                }.padding(vertical = 8.dp),
-            )
+                })
+            }
         }
         pending?.let { addr ->
             Text("Это не Пип: $addr. Подключить всё равно?", color = Ink)
@@ -183,100 +336,179 @@ fun PairScreen(phase: Phase, devices: List<Seen>, log: String, onScan: () -> Uni
         }
         var mac by remember { mutableStateOf("") }
         TextField(mac, { mac = it }, label = { Text("адрес с экрана Пипа") }, modifier = Modifier.fillMaxWidth())
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(12.dp))
         OutlinedButton(onClick = { if (mac.length >= 17) onPick(mac.trim().uppercase()) }, modifier = Modifier.fillMaxWidth()) { Text("Подключить по адресу") }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(12.dp))
         AccButton("Искать снова", onScan)
         Spacer(Modifier.height(8.dp))
-        OutlinedButton(onClick = onDemo, modifier = Modifier.fillMaxWidth()) { Text("Открыть без брелока") }
-        Spacer(Modifier.height(12.dp))
+        OutlinedButton(onClick = onDemo, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Открыть без брелока") }
+        Spacer(Modifier.height(16.dp))
         SelectionContainer {
-            Text(if (log.isBlank()) "журнал пуст" else log, color = Dim, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+            Text(if (log.isBlank()) "журнал пуст" else log, color = Dim, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
         }
     }
 }
 
 @Composable
-fun HomeScreen(s: PipState, phase: Phase, onFind: () -> Unit, onPet: () -> Unit, onBright: (Int) -> Unit = {}, onVol: (Int) -> Unit = {}, onGo: (Dest) -> Unit) {
-    Screen("дом") {
-        val link = when (phase) { Phase.Connected -> "на связи"; Phase.Lost -> "ищем"; Phase.Off -> "bluetooth выключен"; else -> "подключение" }
-        Text(link, color = if (phase == Phase.Connected) Color.Black else Ink, modifier = Modifier.background(if (phase == Phase.Connected) Good else Card, RoundedCornerShape(20.dp)).padding(horizontal = 12.dp, vertical = 6.dp))
-        Box(Modifier.fillMaxWidth().padding(top = 12.dp), contentAlignment = Alignment.Center) {
-            PipFace(if (s.react == "pet") "happy" else s.mood, Modifier.size(220.dp))
+fun HomeScreen(
+    s: PipState,
+    phase: Phase,
+    onFind: () -> Unit,
+    onPet: () -> Unit,
+    onBright: (Int) -> Unit = {},
+    onVol: (Int) -> Unit = {},
+    onGames: () -> Unit = {},
+    onSleep: () -> Unit = {},
+    onGo: (Dest) -> Unit,
+) {
+    val mood = if (s.react == "pet") "happy" else if (s.react.isNotBlank()) s.react else s.mood
+    Screen("Дом") {
+        CardBox {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val link = when (phase) {
+                    Phase.Connected -> "на связи"
+                    Phase.Lost -> "ищем"
+                    Phase.Off -> "bluetooth выключен"
+                    else -> "подключение"
+                }
+                Text(
+                    link,
+                    color = if (phase == Phase.Connected) Color.Black else Ink,
+                    modifier = Modifier.clip(RoundedCornerShape(20.dp))
+                        .background(if (phase == Phase.Connected) Good else Color(0xFF2A2A30))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+                Spacer(Modifier.weight(1f))
+                Icon(if (s.chg) Icons.Filled.BatteryChargingFull else Icons.Filled.BatteryFull, null, tint = if (s.chg) Good else Ink, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (s.bat < 0) "заряд неизвестен" else "${s.bat}%${if (s.chg) " · зарядка" else ""}", color = Ink)
+            }
+            Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) {
+                PipFace(mood, Modifier.size(228.dp))
+            }
+            Text(moodRu(mood), style = MaterialTheme.typography.titleLarge, modifier = Modifier.align(Alignment.CenterHorizontally))
         }
-        Text(moodRu(if (s.react.isNotBlank()) s.react else s.mood), color = Ink, fontSize = 26.sp, modifier = Modifier.padding(top = 8.dp))
-        val bat = if (s.bat < 0) "заряд неизвестен" else "${s.bat}%${if (s.chg) " · зарядка" else ""}"
-        Text(bat, color = Dim)
-        Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = onFind, modifier = Modifier.weight(1f).height(52.dp), colors = ButtonDefaults.buttonColors(containerColor = Acc, contentColor = Color.Black)) { Text("Найти") }
-            Button(onClick = onPet, modifier = Modifier.weight(1f).height(52.dp), colors = ButtonDefaults.buttonColors(containerColor = Card, contentColor = Ink)) { Text("Погладить") }
+        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            QuickAction(Icons.Filled.Search, "Найти", onFind)
+            QuickAction(Icons.Filled.Favorite, "Погладить", onPet)
+            QuickAction(Icons.Filled.SportsEsports, "Игры", onGames)
+            QuickAction(Icons.Filled.Bedtime, "Сон", onSleep)
         }
         CardBox {
             var bright by remember { mutableFloatStateOf(s.bright.toFloat()) }
             var vol by remember { mutableFloatStateOf(s.vol.toFloat()) }
-            Text("Яркость ${bright.toInt()}%", color = Ink)
-            Slider(bright, { bright = it }, onValueChangeFinished = { onBright(bright.toInt()) }, valueRange = 10f..100f)
-            Text("Громкость ${vol.toInt()}%", color = Ink)
-            Slider(vol, { vol = it }, onValueChangeFinished = { onVol(vol.toInt()) }, valueRange = 0f..100f)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.Brightness6, null, tint = Dim)
+                Spacer(Modifier.width(8.dp))
+                Text("Яркость ${bright.toInt()}%", color = Ink)
+            }
+            PipSlider(bright, 10f..100f, { bright = it }) { onBright(bright.toInt()) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.VolumeUp, null, tint = Dim)
+                Spacer(Modifier.width(8.dp))
+                Text("Громкость ${vol.toInt()}%", color = Ink)
+            }
+            PipSlider(vol, 0f..100f, { vol = it }) { onVol(vol.toInt()) }
         }
         if (s.loc.isNotBlank()) CardBox {
-            Text(s.loc, color = Acc, fontSize = 13.sp)
+            Text(s.loc, style = MaterialTheme.typography.titleMedium)
             Text("погода на Пипе", color = Dim)
-        }
-        Spacer(Modifier.height(8.dp))
-        listOf(Dest.Weather to "Погода", Dest.Look to "Вид", Dest.Games to "Игры", Dest.Settings to "Настройки", Dest.About to "О Пипе").forEach { (d, name) ->
-            Text(name, color = Ink, modifier = Modifier.fillMaxWidth().clickable { onGo(d) }.padding(vertical = 14.dp))
         }
     }
 }
 
 @Composable
-fun WeatherScreen(s: PipState, celsius: Boolean, onUnit: (Boolean) -> Unit, onPush: (String) -> Unit) {
-    Screen("погода") {
-        var city by remember { mutableStateOf(s.loc) }
+private fun QuickAction(icon: ImageVector, label: String, onClick: () -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(76.dp)) {
+        FilledTonalIconButton(onClick = onClick, modifier = Modifier.size(56.dp)) {
+            Icon(icon, label, tint = Ink)
+        }
+        Text(label, color = Dim, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+    }
+}
+
+@Composable
+fun WeatherScreen(s: PipState, celsius: Boolean, weather: WeatherNow, onUnit: (Boolean) -> Unit, onPush: (String) -> Unit) {
+    Screen("Погода") {
+        var city by remember { mutableStateOf(weather.city.ifBlank { s.loc }) }
         CardBox {
-            Text(if (s.loc.isBlank()) "На Пипе ещё нет сводки" else s.loc, color = Acc, fontSize = 13.sp)
-            Text(if (s.loc.isBlank()) "сводка появится после отправки" else "На Пипе: ${s.loc}", color = Ink, fontSize = 22.sp)
-            Text(if (s.updated == 0L) "с телефона ещё не отправляли" else "последняя отправка есть", color = Dim)
+            if (s.loc.isBlank() && weather.temp == null) {
+                Text("На Пипе ещё нет сводки", style = MaterialTheme.typography.titleLarge)
+                Text("сводка появится после отправки", color = Dim, modifier = Modifier.padding(top = 6.dp))
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(skyIcon(weather.code), skyName(weather.code), tint = Acc, modifier = Modifier.size(48.dp))
+                    Spacer(Modifier.width(16.dp))
+                    Column {
+                        val shown = weather.temp?.let { if (celsius) it else it * 9 / 5 + 32 }
+                        Text(if (shown == null) "—" else "$shown°", style = MaterialTheme.typography.headlineLarge)
+                        Text(skyName(weather.code), color = Dim)
+                    }
+                }
+                Text(weather.city.ifBlank { s.loc }, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp))
+                if (weather.hum > 0) Text("влажность ${weather.hum}%", color = Dim)
+            }
         }
-        TextField(city, { city = it }, label = { Text("Город") }, modifier = Modifier.fillMaxWidth())
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(if (celsius) "°C" else "°F", color = Ink, modifier = Modifier.weight(1f))
-            Switch(celsius, { onUnit(it) })
+        if (weather.days.isNotEmpty()) CardBox {
+            Text("Ближайшие дни", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                weather.days.take(5).forEach { day ->
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(day.label, color = Dim, fontSize = 12.sp)
+                        Icon(skyIcon(day.code), null, tint = Ink, modifier = Modifier.padding(vertical = 6.dp).size(22.dp))
+                        Text("${if (celsius) day.hi else day.hi * 9 / 5 + 32}°", color = Ink)
+                        Text("${if (celsius) day.lo else day.lo * 9 / 5 + 32}°", color = Dim, fontSize = 12.sp)
+                    }
+                }
+            }
         }
-        AccButton("Взять прогноз и отправить") { onPush(city) }
-        Text("Open-Meteo, без ключа. Повтор каждые 45 минут, пока приложение держит связь.", color = Dim, modifier = Modifier.padding(top = 8.dp))
+        CardBox {
+            TextField(city, { city = it }, label = { Text("Город") }, modifier = Modifier.fillMaxWidth())
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                Text(if (celsius) "°C" else "°F", color = Ink, modifier = Modifier.weight(1f))
+                Switch(celsius, { onUnit(it) })
+            }
+            Spacer(Modifier.height(8.dp))
+            AccButton("Взять прогноз и отправить") { onPush(city) }
+            Text("Open-Meteo, без ключа. Повтор каждые 45 минут, пока приложение держит связь.", color = Dim, modifier = Modifier.padding(top = 12.dp))
+        }
     }
 }
 
 @Composable
 fun LookScreen(s: PipState, onTheme: (Int) -> Unit, onMenu: (Int) -> Unit, onClick: (Boolean) -> Unit) {
-    Screen("вид") {
-        Text("Оформление", color = Dim)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Choice("Приборка", s.theme == 1) { onTheme(1) }
-            Choice("Диагностика", s.theme == 3) { onTheme(3) }
+    Screen("Вид") {
+        CardBox {
+            Text("Оформление", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Choice("Приборка", s.theme == 1) { onTheme(1) }
+                Choice("Диагностика", s.theme == 3) { onTheme(3) }
+            }
         }
-        Spacer(Modifier.height(12.dp))
-        Text("Меню", color = Dim)
-        listOf(0 to "Соты", 1 to "Карусель", 2 to "Список", 3 to "Кольцо по краю").forEach { (i, name) ->
-            Choice(name, s.menu == i) { onMenu(i) }
-            MenuPreview(i)
+        CardBox {
+            Text("Меню", style = MaterialTheme.typography.titleMedium)
+            listOf(0 to "Соты", 1 to "Карусель", 2 to "Список", 3 to "Кольцо по краю").forEach { (i, name) ->
+                Choice(name, s.menu == i) { onMenu(i) }
+                MenuPreview(i)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Щелчок прокрутки", color = Ink, modifier = Modifier.weight(1f))
+                Switch(s.click, onClick)
+            }
+            Text("Порядок иконок задан прошивкой: часы, Пип, QR и дальше по списку.", color = Dim, modifier = Modifier.padding(top = 8.dp))
         }
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Щелчок прокрутки", color = Ink, modifier = Modifier.weight(1f))
-            Switch(s.click, onClick)
-        }
-        Text("Порядок иконок задан прошивкой: часы, Пип, QR и дальше по списку. Спрятать пункт отдельно она пока не умеет.", color = Dim)
     }
 }
 
 @Composable
 fun Choice(name: String, on: Boolean, click: () -> Unit) {
-    Text(name, color = if (on) Color.Black else Ink,
-        modifier = Modifier.padding(4.dp).background(if (on) Acc else Card, RoundedCornerShape(12.dp)).clickable(onClick = click).padding(10.dp))
+    Text(
+        name,
+        color = if (on) Color.Black else Ink,
+        modifier = Modifier.padding(4.dp).clip(RoundedCornerShape(14.dp)).background(if (on) Acc else Color(0xFF24242A)).clickable(onClick = click).padding(horizontal = 12.dp, vertical = 10.dp),
+    )
 }
 
 @Composable
@@ -301,64 +533,118 @@ fun MenuPreview(style: Int) {
 
 @Composable
 fun GamesScreen(s: PipState, onOpen: (String) -> Unit, onReset: () -> Unit) {
-    Screen("игры") {
-        val rows = listOf(
-            "ball" to "Шарик", "xo" to "Крестики-нолики", "eight" to "Шар-восьмёрка", "coin" to "Монетка",
-            "dice" to "Кубик", "maze" to "Лабиринт · уровень ${s.maze}/5", "snake" to "Змейка · рекорд ${s.snake}",
-            "mine" to "Сапёр · рекорд ${s.mine} с",
-            "tetris" to "Тетрис · рекорд ${s.tetris}",
-        )
-        rows.forEach { (id, name) ->
-            Text(name, color = Ink, modifier = Modifier.fillMaxWidth().clickable { onOpen(id) }.padding(vertical = 10.dp))
+    val games = listOf(
+        GameCard("ball", "Шарик", "открыть на Пипе", Icons.Filled.SportsEsports),
+        GameCard("xo", "Крестики-нолики", "партия на двоих", Icons.Filled.GridView),
+        GameCard("eight", "Шар-восьмёрка", "спросить Пипа", Icons.Filled.Casino),
+        GameCard("coin", "Монетка", "орёл или решка", Icons.Filled.Paid),
+        GameCard("dice", "Кубик", "бросить на Пипе", Icons.Filled.ViewModule),
+        GameCard("maze", "Лабиринт", "уровень ${s.maze}/5", Icons.Filled.Route),
+        GameCard("snake", "Змейка", "рекорд ${s.snake}", Icons.Filled.Gesture),
+        GameCard("mine", "Сапёр", "рекорд ${s.mine} с", Icons.Filled.Warning),
+        GameCard("tetris", "Тетрис", "рекорд ${s.tetris}", Icons.Filled.GridView),
+    )
+    Screen("Игры") {
+        games.chunked(2).forEach { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                row.forEach { game ->
+                    Column(
+                        Modifier.weight(1f).padding(vertical = 6.dp).clip(RoundedCornerShape(22.dp)).background(Card).clickable { onOpen(game.id) }.padding(16.dp),
+                    ) {
+                        Icon(game.icon, game.name, tint = Acc, modifier = Modifier.size(28.dp))
+                        Text(game.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp))
+                        Text(game.note, color = Dim, modifier = Modifier.padding(top = 4.dp))
+                    }
+                }
+                if (row.size == 1) Spacer(Modifier.weight(1f))
+            }
         }
+        Spacer(Modifier.height(8.dp))
         AccButton("Сбросить лабиринт и открыть заново") { onReset() }
     }
 }
 
+private data class GameCard(val id: String, val name: String, val note: String, val icon: ImageVector)
+
 @Composable
-fun SettingsScreen(s: PipState, onBright: (Int) -> Unit, onPower: (Int) -> Unit, onVol: (Int) -> Unit,
-                   onEco: (Boolean) -> Unit, onChime: (Boolean) -> Unit, onPrivacy: (Int) -> Unit,
-                   onLink: (String) -> Unit, onReset: () -> Unit, onAbout: () -> Unit = {}) {
-    Screen("настройки") {
-        var bright by remember { mutableFloatStateOf(s.bright.toFloat()) }
-        var vol by remember { mutableFloatStateOf(s.vol.toFloat()) }
-        Text("Яркость ${bright.toInt()}%", color = Ink)
-        Slider(bright, { bright = it }, onValueChangeFinished = { onBright(bright.toInt()) }, valueRange = 10f..100f)
-        Text("Громкость ${vol.toInt()}%", color = Ink)
-        Slider(vol, { vol = it }, onValueChangeFinished = { onVol(vol.toInt()) }, valueRange = 0f..100f)
-        Text("Сон", color = Dim)
-        Row { listOf(15, 30, 60, 0).forEach { p -> Choice(if (p == 0) "никогда" else "${p}с", s.power == p) { onPower(p) } } }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Экономия", color = Ink, modifier = Modifier.weight(1f)); Switch(s.eco, onEco)
+fun SettingsScreen(
+    s: PipState,
+    onBright: (Int) -> Unit,
+    onPower: (Int) -> Unit,
+    onVol: (Int) -> Unit,
+    onEco: (Boolean) -> Unit,
+    onChime: (Boolean) -> Unit,
+    onPrivacy: (Int) -> Unit,
+    onLink: (String) -> Unit,
+    onReset: () -> Unit,
+    onAbout: () -> Unit = {},
+) {
+    Screen("Настройки") {
+        CardBox {
+            Text("Экран", style = MaterialTheme.typography.titleMedium)
+            var bright by remember { mutableFloatStateOf(s.bright.toFloat()) }
+            Text("Яркость ${bright.toInt()}%", color = Dim, modifier = Modifier.padding(top = 8.dp))
+            PipSlider(bright, 10f..100f, { bright = it }) { onBright(bright.toInt()) }
+            OutlinedButton(onClick = onReset, modifier = Modifier.fillMaxWidth()) { Text("Сбросить настройки экрана") }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Звук зарядки", color = Ink, modifier = Modifier.weight(1f)); Switch(s.chime, onChime)
+        CardBox {
+            Text("Звук", style = MaterialTheme.typography.titleMedium)
+            var vol by remember { mutableFloatStateOf(s.vol.toFloat()) }
+            Text("Громкость ${vol.toInt()}%", color = Dim, modifier = Modifier.padding(top = 8.dp))
+            PipSlider(vol, 0f..100f, { vol = it }) { onVol(vol.toInt()) }
+            SettingSwitch(Icons.Filled.VolumeUp, "Звук зарядки", s.chime, onChime)
         }
-        Text("Уведомления на Пипе", color = Dim)
-        Row {
-            Choice("скрыто", s.privacy == 1) { onPrivacy(1) }
-            Choice("открыто", s.privacy == 0) { onPrivacy(0) }
-            Choice("выкл", s.privacy == 2) { onPrivacy(2) }
+        CardBox {
+            Text("Сон и питание", style = MaterialTheme.typography.titleMedium)
+            Row(Modifier.padding(top = 8.dp)) {
+                listOf(15, 30, 60, 0).forEach { p -> Choice(if (p == 0) "никогда" else "${p}с", s.power == p) { onPower(p) } }
+            }
+            SettingSwitch(Icons.Filled.Bedtime, "Экономия", s.eco, onEco)
         }
-        var url by remember { mutableStateOf("") }
-        TextField(url, { url = it }, label = { Text("Ссылка Quick QR") }, modifier = Modifier.fillMaxWidth())
-        AccButton("Записать первую ссылку") { onLink(url) }
-        Text("Уведомления выбранных приложений шлёт служба доступа. Время и пояс ставятся при подключении.", color = Dim)
-        Spacer(Modifier.height(8.dp))
-        OutlinedButton(onClick = onReset, modifier = Modifier.fillMaxWidth()) { Text("Сбросить настройки экрана") }
-        Spacer(Modifier.height(8.dp))
-        AccButton("О Пипе") { onAbout() }
+        CardBox {
+            Text("Уведомления", style = MaterialTheme.typography.titleMedium)
+            Row(Modifier.padding(top = 8.dp)) {
+                Choice("скрыто", s.privacy == 1) { onPrivacy(1) }
+                Choice("открыто", s.privacy == 0) { onPrivacy(0) }
+                Choice("выкл", s.privacy == 2) { onPrivacy(2) }
+            }
+            Text("Уведомления выбранных приложений шлёт служба доступа. Время и пояс ставятся при подключении.", color = Dim, modifier = Modifier.padding(top = 12.dp))
+        }
+        CardBox {
+            Text("Quick QR", style = MaterialTheme.typography.titleMedium)
+            var url by remember { mutableStateOf("") }
+            TextField(url, { url = it }, label = { Text("Ссылка Quick QR") }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+            Spacer(Modifier.height(8.dp))
+            AccButton("Записать первую ссылку") { onLink(url) }
+        }
+        CardBox {
+            Row(Modifier.fillMaxWidth().clickable(onClick = onAbout).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Info, null, tint = Acc)
+                Spacer(Modifier.width(12.dp))
+                Text("О Пипе", style = MaterialTheme.typography.titleMedium)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingSwitch(icon: ImageVector, label: String, on: Boolean, change: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, tint = Dim, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(12.dp))
+        Text(label, color = Ink, modifier = Modifier.weight(1f))
+        Switch(on, change)
     }
 }
 
 @Composable
 fun AboutScreen(s: PipState) {
-    Screen("о пипе") {
+    Screen("О Пипе") {
         CardBox {
-            Text("Прошивка ${s.fw}", color = Ink)
-            Text("Свободно во внутренней памяти ${s.heap} байт", color = Dim)
-            Text("Последний сброс: ${s.crash.ifBlank { "нет данных" }}", color = Ink)
-            Text("Заряд сейчас ${if (s.bat < 0) "—" else "${s.bat}%"}. Поминутный журнал батареи остаётся на панели по кабелю.", color = Dim)
+            Text("Прошивка ${s.fw}", style = MaterialTheme.typography.titleLarge)
+            Text("Свободно во внутренней памяти ${s.heap} байт", color = Dim, modifier = Modifier.padding(top = 8.dp))
+            Text("Последний сброс: ${s.crash.ifBlank { "нет данных" }}", color = Ink, modifier = Modifier.padding(top = 8.dp))
+            Text("Заряд сейчас ${if (s.bat < 0) "—" else "${s.bat}%"}. Поминутный журнал батареи остаётся на панели по кабелю.", color = Dim, modifier = Modifier.padding(top = 8.dp))
         }
     }
 }
