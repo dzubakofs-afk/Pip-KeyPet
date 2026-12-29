@@ -139,7 +139,8 @@ internal fun Root(hub: PipHub, activity: ComponentActivity) {
                 else HomeScreen(hub.state, hub.phase, { hub.send(Protocol.op("find")) }, { hub.send(Protocol.op("pet")) },
                     { hub.send(Protocol.set(mapOf("bright" to it))) }, { hub.send(Protocol.set(mapOf("vol" to it))) },
                     { nav.navigate("games") { popUpTo("home") { saveState = true }; launchSingleTop = true } },
-                    { nav.navigate("settings") { popUpTo("home") { saveState = true }; launchSingleTop = true } }) {
+                    { nav.navigate("settings") { popUpTo("home") { saveState = true }; launchSingleTop = true } },
+                    { hub.send(Protocol.set(mapOf("mute" to if (hub.state.mute) 0 else 1))) }) {
                     nav.navigate(if (it == Dest.About) "about" else it.name.lowercase())
                 }
             }
@@ -176,11 +177,12 @@ internal fun Root(hub: PipHub, activity: ComponentActivity) {
                     { hub.send(Protocol.set(mapOf("privacy" to it))) },
                     { hub.send(Protocol.op("link", mapOf("i" to "0", "url" to it))) },
                     { hub.send(Protocol.op("reset")) },
-                    { nav.navigate("about") })
+                    { nav.navigate("about") },
+                    { hub.send(Protocol.set(mapOf("mute" to if (hub.state.mute) 0 else 1))) })
             }
             composable("about") {
                 if (tick < 0) return@composable
-                AboutScreen(hub.state)
+                AboutScreen(hub.state, hub.phase, hub.weather)
             }
             composable("pair") {
                 if (tick < 0) return@composable

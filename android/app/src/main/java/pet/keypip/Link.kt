@@ -345,6 +345,7 @@ class PipHub(private val app: Context) : PipLink {
             bright = n("bright") ?: state.bright,
             power = n("power") ?: state.power,
             vol = n("vol") ?: state.vol,
+            mute = n("mute")?.let { it != 0 } ?: if (n("vol") != null) false else state.mute,
             theme = n("theme") ?: state.theme,
             menu = n("menu") ?: state.menu,
             privacy = n("privacy") ?: state.privacy,
@@ -362,6 +363,13 @@ class PipHub(private val app: Context) : PipLink {
                 if (m != null) state = state.copy(mood = m)
             } else if (line.contains("\"kind\":\"bat\"")) {
                 state = state.copy(bat = Protocol.intField(line, "bat") ?: state.bat, chg = Protocol.intField(line, "chg") == 1)
+            } else if (line.contains("\"kind\":\"levels\"")) {
+                /* событие с Пипа главнее локального ползунка: иначе старое значение затирает новое */
+                state = state.copy(
+                    vol = Protocol.intField(line, "vol") ?: state.vol,
+                    bright = Protocol.intField(line, "bri") ?: state.bright,
+                    mute = Protocol.intField(line, "mute")?.let { it != 0 } ?: state.mute,
+                )
             }
             heard(state)
             return
