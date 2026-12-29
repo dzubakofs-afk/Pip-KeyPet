@@ -24,7 +24,7 @@ class BackTest {
 
     @Test
     fun pairingBackExits() {
-        rule.onNodeWithText("Ищем имя Pip или Bangle.js в объявлении и в ответе сканера. Нажмите найденный брелок.").assertIsDisplayed()
+        rule.onNodeWithText("На Пипе откройте Bluetooth и нажмите верхнюю кнопку: две минуты он виден новым. Ниже все устройства рядом. Пип подсвечен.").assertIsDisplayed()
         rule.activity.onBackPressedDispatcher.onBackPressed()
         assertTrue(rule.activity.isFinishing)
     }
@@ -43,7 +43,7 @@ class BackTest {
 
         rule.onNodeWithText("О Пипе").performScrollTo().performClick()
         rule.waitForIdle()
-        rule.onNodeWithText("Прошивка 1.4.2").assertIsDisplayed()
+        rule.onNodeWithText("Прошивка 1.5.0").assertIsDisplayed()
         rule.onNodeWithContentDescription("назад").performClick()
         rule.waitForIdle()
         rule.onNodeWithText("дом").performScrollTo().assertIsDisplayed()
