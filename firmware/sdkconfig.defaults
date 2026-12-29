@@ -41,7 +41,7 @@ CONFIG_BT_NIMBLE_LOG_LEVEL_WARNING=y
 
 # malloc puts anything over 2 KB in PSRAM (the default 16 KB kept the menu's row masks in internal RAM, which BLE,
 # FreeRTOS and the display DMA need)
-CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=2048
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=256
 # subscriptions remembered per bonded peer: the iPhone, a computer and the debug page each keep several (HID reports,
 # battery, debug, service changed); 8 in all ran out (ble_store_config_write_cccd rc=27)
 CONFIG_BT_NIMBLE_MAX_BONDS=6
