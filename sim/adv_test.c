@@ -21,6 +21,16 @@ int main(void)
     if (!has(adv, an, nus, 16)) return fail("NUS UUID missing from adv");
     static const uint8_t mark[] = {0xFF, 0xFF, 'P', 'i'};
     if (!has(adv, an, mark, 4)) return fail("manufacturer marker missing");
+    for (int i = 0; i < an; ) {
+        int len = adv[i];
+        if (len < 1 || i + 1 + len > an) return fail("adv field overruns 31 bytes");
+        i += 1 + len;
+    }
+    for (int i = 0; i < rn; ) {
+        int len = rsp[i];
+        if (len < 1 || i + 1 + len > rn) return fail("scan response field overruns");
+        i += 1 + len;
+    }
     static const uint8_t name[] = {'P', 'i', 'p'};
     if (!has(rsp, rn, name, 3)) return fail("name Pip missing from scan response");
 

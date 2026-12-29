@@ -105,6 +105,7 @@ static void gb_call_act(const char *n);
 static uint16_t pair_conn = BLE_HS_CONN_HANDLE_NONE; /* the connection the numeric comparison is for */
 static volatile bool dozing, doze_dirty;
 static struct ble_npl_callout doze_call;
+static int ble_init_err;
 static pair_state_t pair;
 static struct ble_npl_callout pair_call;
 static uint16_t host_conn_early = BLE_HS_CONN_HANDLE_NONE;
@@ -897,7 +898,7 @@ static void gb_hello(void)
     bool ch = false;
     int pct = shell_battery_level(&ch);
     char line[72];
-    gb_send("{\"t\":\"ver\",\"fw\":\"1.6.1\",\"hw\":\"Pip\"}\r\n");
+    gb_send("{\"t\":\"ver\",\"fw\":\"1.6.2\",\"hw\":\"Pip\"}\r\n");
     snprintf(line, sizeof line, "{\"t\":\"status\",\"bat\":%d,\"chg\":%d}\r\n", pct < 0 ? 0 : pct, ch ? 1 : 0);
     gb_send(line);
 }
@@ -1396,7 +1397,9 @@ static void bt_query(phone_bt_t *s)
     s->bonds = pair.bonds;
     s->pair_left = pair.left_s;
     uint8_t addr[6] = {0};
-    if (ble_hs_id_copy_addr(b.own_addr, addr, NULL) != 0) snprintf(s->addr, sizeof s->addr, "--");
+    s->ble_err = ble_init_err;
+    if (ble_init_err) snprintf(s->addr, sizeof s->addr, "ошибка");
+    else if (!ble_hs_synced() || ble_hs_id_copy_addr(b.own_addr, addr, NULL) != 0) snprintf(s->addr, sizeof s->addr, "нет адреса");
     else snprintf(s->addr, sizeof s->addr, "%02X:%02X:%02X:%02X:%02X:%02X", addr[5], addr[4], addr[3], addr[2], addr[1], addr[0]);
 }
 
@@ -1486,8 +1489,14 @@ static void advertise(void)
     bool pairing = pair.left_s > 0;
     if (pip_adv_build(adv, &adv_n, rsp, &rsp_n, pairing)) { ESP_LOGE(TAG, "advertising packet too long"); return; }
     ble_svc_gap_device_name_set("Pip");
-    ble_gap_adv_set_data(adv, adv_n);
-    ble_gap_adv_rsp_set_data(rsp, rsp_n);
+    int set_rc = ble_gap_adv_set_data(adv, adv_n);
+    int rsp_rc = ble_gap_adv_rsp_set_data(rsp, rsp_n);
+    ESP_LOGI(TAG, "adv data rc=%d rsp rc=%d len=%d/%d", set_rc, rsp_rc, adv_n, rsp_n);
+    if (set_rc || rsp_rc) {
+        static const uint8_t minimal[] = {2, 0x01, 0x06, 4, 0x09, 'P', 'i', 'p'};
+        ESP_LOGE(TAG, "BLE init FAILED: adv payload rejected, falling back to name Pip");
+        ble_gap_adv_set_data(minimal, sizeof minimal);
+    }
     if (ble_gap_adv_active()) { ESP_LOGI(TAG, "adv already on, payload refreshed, pairing %d", pairing); return; }
     struct ble_gap_adv_params p = {.conn_mode = BLE_GAP_CONN_MODE_UND, .disc_mode = BLE_GAP_DISC_MODE_GEN};
     if (dozing) { /* 0.625 ms units: about 0.8 .. 1.2 s, still findable, far fewer radio wakes */
@@ -1532,7 +1541,9 @@ static void ble_os_changed(int os)
 
 static void on_sync(void)
 {
-    ble_hs_id_infer_auto(0, &b.own_addr);
+    int irc = ble_hs_id_infer_auto(0, &b.own_addr);
+    ESP_LOGI(TAG, "BLE sync, id infer rc=%d type=%u", irc, b.own_addr);
+    if (irc) { ble_init_err = irc; ESP_LOGE(TAG, "BLE init FAILED: identity address %d", irc); }
     uint8_t addr[6] = {0};
     if (ble_hs_id_copy_addr(b.own_addr, addr, NULL) == 0)
         ESP_LOGI(TAG, "address %02X:%02X:%02X:%02X:%02X:%02X type %u", addr[5], addr[4], addr[3], addr[2], addr[1], addr[0], b.own_addr);
@@ -1562,7 +1573,20 @@ void ble_start(void)
     uuid(&NUS, "6e400001-b5a3-f393-e0a9-e50e24dcca9e");
     uuid(&NUS_RX, "6e400002-b5a3-f393-e0a9-e50e24dcca9e"); /* Gadgetbridge writes here */
     uuid(&NUS_TX, "6e400003-b5a3-f393-e0a9-e50e24dcca9e"); /* we notify; Gadgetbridge calls this RX */
-    if (nimble_port_init() != ESP_OK) { ESP_LOGE(TAG, "NimBLE did not start"); return; }
+    ESP_LOGI(TAG, "BLE init: internal free %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    esp_err_t nrc = nimble_port_init();
+    ESP_LOGI(TAG, "nimble_port_init rc=%d", (int)nrc);
+    if (nrc != ESP_OK) {
+        vTaskDelay(pdMS_TO_TICKS(200));
+        nrc = nimble_port_init();
+        ESP_LOGI(TAG, "nimble_port_init retry rc=%d", (int)nrc);
+    }
+    if (nrc != ESP_OK) {
+        ble_init_err = (int)nrc;
+        ESP_LOGE(TAG, "BLE init FAILED: nimble_port_init %d", (int)nrc);
+        phone_on_bt(bt_query, bt_act);
+        return;
+    }
     ble_npl_callout_init(&again, nimble_port_get_dflt_eventq(), look_again, NULL);
     ble_npl_callout_init(&claim, nimble_port_get_dflt_eventq(), claim_phone, NULL);
     ble_npl_callout_init(&key_up, nimble_port_get_dflt_eventq(), key_release_cb, NULL);
@@ -1572,7 +1596,6 @@ void ble_start(void)
     ble_npl_callout_reset(&pair_call, ble_npl_time_ms_to_ticks32(1000));
     nus_tx_ready = true;
     cmd_q = xQueueCreate(6, sizeof(char *));
-    xTaskCreate(cmd_worker, "blecmd", 8192, NULL, 5, &cmd_task);
     ble_hs_cfg.sync_cb = on_sync;
     ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
     ble_hs_cfg.sm_io_cap = BLE_HS_IO_DISPLAY_YESNO; /* numeric comparison: secure, and one button press */
@@ -1585,7 +1608,14 @@ void ble_start(void)
     ble_svc_gatt_init();
     ble_svc_gap_device_name_set("Pip");
     ble_svc_gap_device_appearance_set(0x03C1); /* keyboard */
-    if (ble_gatts_count_cfg(services) || ble_gatts_add_svcs(services)) ESP_LOGE(TAG, "HID services did not register");
+    int gatt_rc = ble_gatts_count_cfg(services);
+    ESP_LOGI(TAG, "gatt count rc=%d", gatt_rc);
+    if (!gatt_rc) gatt_rc = ble_gatts_add_svcs(services);
+    ESP_LOGI(TAG, "gatt add rc=%d", gatt_rc);
+    if (gatt_rc) {
+        ble_init_err = gatt_rc;
+        ESP_LOGE(TAG, "BLE init FAILED: GATT services %d", gatt_rc);
+    }
     ble_store_config_init(); /* bonds in NVS: pair once */
     phone_on_command(command);
     phone_on_bt(bt_query, bt_act);
@@ -1593,5 +1623,11 @@ void ble_start(void)
     phone_on_os(ble_os_changed);
     hosts_load(); /* the computers we know */
     nimble_port_freertos_init(host_task);
+    if (!xTaskGetHandle("nimble_host")) {
+        ble_init_err = ESP_ERR_NO_MEM;
+        ESP_LOGE(TAG, "BLE init FAILED: nimble_host task was not created, internal free %u",
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    } else ESP_LOGI(TAG, "nimble_host running, internal free %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    if (cmd_q) xTaskCreate(cmd_worker, "blecmd", 6144, NULL, 5, &cmd_task);
     up = true;
 }
