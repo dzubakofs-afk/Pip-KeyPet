@@ -7,6 +7,7 @@
 #include "esp_lcd_panel_ops.h"
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_partition.h"
 #include "esp_random.h"
@@ -532,6 +533,9 @@ static void sensors_task(void *arg)
             lit_held = panel_want > 0, pm_lit(lit_held);
             if (imu) qmi_doze(!lit_held), pip_imu_hold(0.35f); /* the mode switch itself is not a pick-up */
             ble_doze(!lit_held);
+            ESP_LOGI(TAG, "wake path: screen %s internal %u largest %u", lit_held ? "on" : "off",
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
         }
         lit += panel_want > 0, ticks++;
         if (now - last_batlog > 60000000) last_batlog = now, batlog_put(lit * 100 / ticks), lit = ticks = 0;
@@ -622,7 +626,7 @@ static void audio_task(void *arg)
     esp_codec_dev_sample_info_t fs = {.sample_rate = AUDIO_RATE, .channel = 1, .bits_per_sample = 16};
     esp_codec_dev_open(spk, &fs);
     esp_codec_dev_set_out_vol(spk, 70);
-    xTaskCreate(mic_task, "mic", 3072, NULL, 4, NULL); /* after the speaker: it set up the I2S both share */
+    if (xTaskCreate(mic_task, "mic", 3072, NULL, 4, NULL) != pdPASS) ESP_LOGE(TAG, "task FAILED: mic"); /* after the speaker: it set up the I2S both share */
     static int16_t buf[256];
     bool open = true;
     for (;;) {
@@ -877,7 +881,7 @@ static lv_display_t *display_start(void)
     lv_indev_t *indev = lv_indev_create();
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev, touch_read);
-    xTaskCreatePinnedToCore(panel_task, "panel", 4096, NULL, 7, NULL, 0);
+    if (xTaskCreatePinnedToCore(panel_task, "panel", 4096, NULL, 7, NULL, 0) != pdPASS) ESP_LOGE(TAG, "task FAILED: panel");
     return disp;
 }
 
@@ -964,9 +968,9 @@ void app_main(void)
 
     face_done = xSemaphoreCreateBinary();
     /* on the core LVGL is not pinned to; same priority so it gets the CPU as soon as a band is ready */
-    xTaskCreatePinnedToCore(face_worker_task, "face", 6144, NULL, 6, &face_worker, 1);
+    if (xTaskCreatePinnedToCore(face_worker_task, "face", 6144, NULL, 6, &face_worker, 1) != pdPASS) ESP_LOGE(TAG, "task FAILED: face");
     face_parallel = face_two_cores;
-    xTaskCreatePinnedToCore(face_master_task, "face bg", 6144, NULL, 4, &face_master, 0);
+    if (xTaskCreatePinnedToCore(face_master_task, "face bg", 6144, NULL, 4, &face_master, 0) != pdPASS) ESP_LOGE(TAG, "task FAILED: face bg");
     face_start = face_start_bg;
     lv_display_t *disp = display_start();
     brightness(bright);
@@ -998,17 +1002,30 @@ void app_main(void)
     shell_button(PIP_BTN_PWR); /* into the menu */
 #endif
     ui_unlock();
-    /* Bluetooth first: the controller and the NimBLE host need a contiguous internal block.
-       Starting them after the LVGL, sensor and audio stacks left the host task uncreated. */
-    ble_start();
+    /* UI tasks take their stacks before Bluetooth. 1.6.2 started NimBLE first; the host then
+       owned the internal heap and the first frame after wake rebooted the chip. */
     {
-        TaskHandle_t lvgl;
-        xTaskCreatePinnedToCore(lvgl_task, "lvgl", 16384, NULL, 6, &lvgl, 0); /* 10240 overflowed opening Часы/Пип/QR from the honeycomb */
+        TaskHandle_t lvgl = NULL;
+        if (xTaskCreatePinnedToCore(lvgl_task, "lvgl", 16384, NULL, 6, &lvgl, 0) != pdPASS) ESP_LOGE(TAG, "task FAILED: lvgl"); /* 10240 overflowed opening Часы/Пип/QR from the honeycomb */
         pip_lvgl_task(lvgl);
     }
 
     voice_init(AUDIO_RATE);
-    xTaskCreate(sensors_task, "sensors", 6144, NULL, 5, NULL);
-    xTaskCreate(audio_task, "audio", 4096, NULL, 6, NULL);
+    if (xTaskCreate(sensors_task, "sensors", 6144, NULL, 5, NULL) != pdPASS) ESP_LOGE(TAG, "task FAILED: sensors");
+    if (xTaskCreate(audio_task, "audio", 4096, NULL, 6, NULL) != pdPASS) ESP_LOGE(TAG, "task FAILED: audio");
     debug_start();
+    ble_start();
+    {
+        unsigned free_in = (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+        unsigned big = (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+        ESP_LOGI(TAG, "boot ram: internal free %u largest %u  lvgl %d sensors %u audio %u debug %u blecmd %u nimble %u",
+                 free_in, big, pip_lvgl_stack_free(),
+                 (unsigned)uxTaskGetStackHighWaterMark(xTaskGetHandle("sensors")),
+                 (unsigned)uxTaskGetStackHighWaterMark(xTaskGetHandle("audio")),
+                 (unsigned)uxTaskGetStackHighWaterMark(xTaskGetHandle("debug")),
+                 (unsigned)uxTaskGetStackHighWaterMark(xTaskGetHandle("blecmd")),
+                 (unsigned)uxTaskGetStackHighWaterMark(xTaskGetHandle("nimble_host")));
+        if (free_in < 24576 || big < 8192)
+            ESP_LOGE(TAG, "boot ram FAILED: internal free %u largest %u, need 24576 and 8192", free_in, big);
+    }
 }

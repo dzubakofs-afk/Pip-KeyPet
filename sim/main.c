@@ -44,6 +44,7 @@ extern int maze_demo_level;
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+void sim_heap_cap(size_t bytes);
 
 #define S 466
 
@@ -255,6 +256,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--secs")) secs = atof(argv[i + 1]);
         else if (!strcmp(argv[i], "--fps")) fps = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--events")) events = argv[i + 1];
+        else if (!strcmp(argv[i], "--lowmem")) sim_heap_cap((size_t)atoi(argv[i + 1]));
         else if (!strcmp(argv[i], "--wav")) wav = argv[i + 1];
         else if (!strcmp(argv[i], "--menu")) menu_boot = atoi(argv[i + 1]);
         else { fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }

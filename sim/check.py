@@ -422,6 +422,13 @@ _, st = run("0:z15 0:a0,1,0 0:J80+", 16)
 ok &= check("on the charger the same idle still sleeps", st["display"] == "0", st)
 _, st = run("0.05:H1 34:d233,233 34.1:u", 36)
 ok &= check("asleep: a touch wakes him", st["display"] == "1", st)
+low = subprocess.run([sim, "--out", os.path.join(tmp, "wake-low.png"), "--secs", "36", "--lowmem", "8000000",
+                      "--events", "0.05:H1 34:d233,233 34.1:u"], capture_output=True, text=True)
+low_st = dict(re.findall(r"(\w+)=(\S*)", low.stdout.splitlines()[-1])) if low.returncode == 0 and low.stdout else {}
+low_img = Image.open(os.path.join(tmp, "wake-low.png")).convert("L") if low.returncode == 0 else None
+ok &= check("wake under a tight heap still shows the eyes",
+            low.returncode == 0 and low_st.get("display") == "1" and low_img and eyes(low_img)[2] > 40,
+            low_st or low.stderr[-200:])
 _, st = run("0.05:H1 0:a0,0,1 34:a0,0.6,0.8", 36)
 ok &= check("asleep: picked up (turned) wakes him", st["display"] == "1", st)
 _, st = run("0.05:H1 0.3:ostudy", 36)

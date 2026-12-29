@@ -22,6 +22,7 @@ bool tetris_button(int id);
 #include "voice.h"
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -1122,9 +1123,11 @@ static void mz_fill(float x0, float y0, float x1, float y1) /* a rectangle, its 
 
 static void mz_draw(void)
 {
-    static float r[MAZE_MAX * MAZE_MAX * 2 + MAZE_MAX * 2][4];
+    static float (*r)[4]; /* kept off the internal .bss: the maze is the only user */
+    if (!r) r = malloc((MAZE_MAX * MAZE_MAX * 2 + MAZE_MAX * 2) * sizeof *r);
+    if (!r) return;
     lv_draw_buf_clear(mz_buf, NULL);
-    int n = maze_rects(&mz.m, r, sizeof r / sizeof r[0]);
+    int n = maze_rects(&mz.m, r, MAZE_MAX * MAZE_MAX * 2 + MAZE_MAX * 2);
     const float o = (MZ_IMG - MZ_SIDE) / 2.0f; /* the maze's corner in the image */
     for (int k = 0; k < n; k++) {
         float x0 = r[k][0] + o, y0 = r[k][1] + o, x1 = r[k][2] + o, y1 = r[k][3] + o;
