@@ -901,7 +901,7 @@ static void gb_hello(void)
     bool ch = false;
     int pct = shell_battery_level(&ch);
     char line[72];
-    gb_send("{\"t\":\"ver\",\"fw\":\"1.6.5\",\"hw\":\"Pip\"}\r\n");
+    gb_send("{\"t\":\"ver\",\"fw\":\"1.6.6\",\"hw\":\"Pip\"}\r\n");
     snprintf(line, sizeof line, "{\"t\":\"status\",\"bat\":%d,\"chg\":%d}\r\n", pct < 0 ? 0 : pct, ch ? 1 : 0);
     gb_send(line);
 }
@@ -1388,6 +1388,14 @@ static void bt_peer(phone_bt_t *s, uint16_t c, int role)
 static void bt_query(phone_bt_t *s)
 {
     memset(s, 0, sizeof *s);
+    if (!up) {
+        snprintf(s->addr, sizeof s->addr, "нет адреса");
+        if (ble_init_err || crash_skip_ble()) {
+            s->ble_err = ble_init_err ? ble_init_err : 1;
+            snprintf(s->note, sizeof s->note, "BLE ошибка · %.48s", pip_crash_text());
+        }
+        return;
+    }
     bt_peer(s, b.conn, PEER_PHONE);
     bt_peer(s, host_conn, PEER_COMPUTER);
     bt_peer(s, dbg_conn, PEER_DEBUG); /* may be the computer's own link: Chrome on the same Mac */
@@ -1451,7 +1459,8 @@ void ble_forget_all(void) { bt_act(BT_FORGET_ALL); }
 void ble_addr_text(char *out, int n)
 {
     uint8_t addr[6] = {0};
-    if (!out || n < 18 || ble_hs_id_copy_addr(b.own_addr, addr, NULL) != 0) { if (out && n) out[0] = 0; return; }
+    /* debug asks every second, and 1.6.6 starts that task before NimBLE: the host mutex is not there yet */
+    if (!out || n < 18 || !up || ble_hs_id_copy_addr(b.own_addr, addr, NULL) != 0) { if (out && n) out[0] = 0; return; }
     snprintf(out, n, "%02X:%02X:%02X:%02X:%02X:%02X", addr[5], addr[4], addr[3], addr[2], addr[1], addr[0]);
 }
 

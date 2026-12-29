@@ -259,6 +259,7 @@ static volatile float face_last_worker_us;
 static esp_err_t qmi_write(uint8_t reg, uint8_t val)
 {
     uint8_t buf[2] = {reg, val};
+    if (!qmi) return ESP_ERR_INVALID_STATE;
     return i2c_master_transmit(qmi, buf, 2, 50);
 }
 
@@ -294,7 +295,7 @@ static bool qmi_init(i2c_master_bus_handle_t bus)
 static bool qmi_read(float a[3], float g[3]) /* accel in g, gyro in deg/s, both in device axes (the gyro turns with the chip too) */
 {
     uint8_t reg = QMI_AX_L, raw[12];
-    if (i2c_master_transmit_receive(qmi, &reg, 1, raw, 12, 50) != ESP_OK) return false;
+    if (!qmi || i2c_master_transmit_receive(qmi, &reg, 1, raw, 12, 50) != ESP_OK) return false;
     float v[6];
     for (int i = 0; i < 6; i++) v[i] = (int16_t)(raw[2 * i] | raw[2 * i + 1] << 8) / (i < 3 ? QMI_LSB_PER_G : QMI_LSB_PER_DPS);
     for (int i = 0; i < 3; i++) a[i] = AXIS[i].sign * v[AXIS[i].src], g[i] = AXIS[i].sign * v[3 + AXIS[i].src];
@@ -315,13 +316,14 @@ static i2c_master_dev_handle_t pmu;
 static int pmu_get(uint8_t reg)
 {
     uint8_t v;
+    if (!pmu) return -1; /* LVGL asks for the PWR key before the sensor task opens the chip */
     return i2c_master_transmit_receive(pmu, &reg, 1, &v, 1, 50) == ESP_OK ? v : -1;
 }
 
 static void pmu_set(uint8_t reg, uint8_t v)
 {
     uint8_t buf[2] = {reg, v};
-    i2c_master_transmit(pmu, buf, 2, 50);
+    if (pmu) i2c_master_transmit(pmu, buf, 2, 50);
 }
 
 static bool pmu_init(i2c_master_bus_handle_t bus)

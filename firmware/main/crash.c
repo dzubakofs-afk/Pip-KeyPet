@@ -67,7 +67,9 @@ void crash_boot(void)
     rtc_ready();
     esp_reset_reason_t r = esp_reset_reason();
     skip_ble = 0;
-    if (crashed(r) && !strncmp(pip_crash.stage, "ble", 3)) {
+    /* 1.6.5 only skipped BLE when the stage began with "ble". This crash happened on stage "face",
+       before the deferred start, so the guard never armed. Any panic before "run" skips BLE once. */
+    if (crashed(r) && strcmp(pip_crash.stage, "run") && strcmp(pip_crash.stage, "nobic")) {
         skip_ble = 1;
         pip_crash.crashes++;
     } else if (r == ESP_RST_POWERON) {
