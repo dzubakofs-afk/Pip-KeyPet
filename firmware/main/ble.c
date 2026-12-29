@@ -104,7 +104,9 @@ static void gb_notify_act(uint32_t id, const char *n);
 static void gb_call_act(const char *n);
 static uint16_t pair_conn = BLE_HS_CONN_HANDLE_NONE; /* the connection the numeric comparison is for */
 static volatile bool dozing, doze_dirty;
-static struct ble_npl_callout doze_call;
+static struct ble_npl_callout doze_call, radio_call, act_call;
+static volatile int act_want = -1;
+static volatile bool quiet_dirty;
 static int ble_init_err;
 static pair_state_t pair;
 static struct ble_npl_callout pair_call;
@@ -576,7 +578,7 @@ void ble_nus_send(const char *s);
    then hit the same loop on the next mood line and the glass froze until a reboot. */
 #define NUS_SLOTS 6
 #define NUS_CAP 960
-static char nus_slot[NUS_SLOTS][NUS_CAP];
+static char (*nus_slot)[NUS_CAP]; /* in PSRAM: six lines of 960 bytes do not belong in internal RAM */
 static uint8_t nus_r, nus_w, nus_n;
 static int nus_off;
 static portMUX_TYPE nus_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -604,6 +606,7 @@ static void nus_drain(struct ble_npl_event *ev)
         int off;
         portENTER_CRITICAL(&nus_mux);
         if (!nus_n) { portEXIT_CRITICAL(&nus_mux); return; }
+        if (!nus_slot) return;
         memcpy(line, nus_slot[nus_r], NUS_CAP);
         off = nus_off;
         portEXIT_CRITICAL(&nus_mux);
@@ -649,6 +652,7 @@ static void gb_send(const char *s) /* queue only: the host drains it, the caller
     if (!s || !s[0]) return;
     portENTER_CRITICAL(&nus_mux);
     if (nus_n < NUS_SLOTS) {
+        if (!nus_slot) return;
         snprintf(nus_slot[nus_w], NUS_CAP, "%s", s);
         nus_w = (uint8_t)((nus_w + 1) % NUS_SLOTS);
         nus_n++;
@@ -898,7 +902,7 @@ static void gb_hello(void)
     bool ch = false;
     int pct = shell_battery_level(&ch);
     char line[72];
-    gb_send("{\"t\":\"ver\",\"fw\":\"1.6.2\",\"hw\":\"Pip\"}\r\n");
+    gb_send("{\"t\":\"ver\",\"fw\":\"1.6.3\",\"hw\":\"Pip\"}\r\n");
     snprintf(line, sizeof line, "{\"t\":\"status\",\"bat\":%d,\"chg\":%d}\r\n", pct < 0 ? 0 : pct, ch ? 1 : 0);
     gb_send(line);
 }
@@ -1403,20 +1407,18 @@ static void bt_query(phone_bt_t *s)
     else snprintf(s->addr, sizeof s->addr, "%02X:%02X:%02X:%02X:%02X:%02X", addr[5], addr[4], addr[3], addr[2], addr[1], addr[0]);
 }
 
-static void bt_act(int what)
+static void bt_act_now(int what)
 {
     if (what == BT_PAIR_START) {
-        pair_start(&pair);
         if (ble_gap_adv_active()) { ESP_LOGI(TAG, "adv stop: pairing window opened"); ble_gap_adv_stop(); }
         advertise();
         ESP_LOGI(TAG, "pairing window %d s", pair.left_s);
         return;
     }
-    if (what == BT_RECONNECT_PHONE) { /* drop the phone's link: iOS comes straight back and everything is looked up anew */
+    if (what == BT_RECONNECT_PHONE) {
         if (b.connected) ble_gap_terminate(b.conn, BLE_ERR_REM_USER_CONN_TERM);
         return;
     }
-    /* forget everyone: every link down, every bond, and who was a phone or a computer */
     const uint16_t cs[] = {b.conn, host_conn, dbg_conn, pending, pending2};
     for (unsigned i = 0; i < sizeof cs / sizeof cs[0]; i++)
         if (cs[i] != BLE_HS_CONN_HANDLE_NONE) ble_gap_terminate(cs[i], BLE_ERR_REM_USER_CONN_TERM);
@@ -1426,6 +1428,22 @@ static void bt_act(int what)
     nvs_handle_t h;
     if (nvs_open("keypet", NVS_READWRITE, &h) == ESP_OK) nvs_erase_key(h, "hosts"), nvs_erase_key(h, "phones"), nvs_commit(h), nvs_close(h);
     ESP_LOGI(TAG, "forgot every bonded device");
+}
+
+static void act_apply(struct ble_npl_event *ev)
+{
+    (void)ev;
+    int what = act_want;
+    act_want = -1;
+    if (what >= 0) bt_act_now(what);
+}
+
+static void bt_act(int what) /* LVGL calls this: do not touch GAP from that task */
+{
+    if (what == BT_PAIR_START) pair_start(&pair); /* the screen countdown does not wait for the host */
+    if (!up) return;
+    act_want = what;
+    ble_npl_callout_reset(&act_call, 0);
 }
 
 void ble_forget_all(void) { bt_act(BT_FORGET_ALL); }
@@ -1466,17 +1484,26 @@ void ble_doze(bool asleep)
     if (up) ble_npl_callout_reset(&doze_call, 0);
 }
 
-void ble_quiet(bool q)
+static void radio_apply(struct ble_npl_event *ev)
 {
-    if (!up) return;
-    quiet = q;
-    if (!q) { advertise(); ESP_LOGI(TAG, "awake: advertising again"); return; }
+    (void)ev;
+    if (!up || !quiet_dirty) return;
+    quiet_dirty = false;
+    if (!quiet) { advertise(); ESP_LOGI(TAG, "awake: advertising again"); return; }
     ESP_LOGI(TAG, "adv stop: quiet");
-    ble_gap_adv_stop();
-    const uint16_t cs[] = {b.conn, host_conn, dbg_conn, pending, pending2}; /* the iPhone reconnects by itself when we are back */
+    if (ble_gap_adv_active()) ble_gap_adv_stop();
+    const uint16_t cs[] = {b.conn, host_conn, dbg_conn, pending, pending2};
     for (unsigned i = 0; i < sizeof cs / sizeof cs[0]; i++)
         if (cs[i] != BLE_HS_CONN_HANDLE_NONE) ble_gap_terminate(cs[i], BLE_ERR_REM_USER_CONN_TERM);
     ESP_LOGI(TAG, "asleep: Bluetooth off the air");
+}
+
+void ble_quiet(bool q)
+{
+    if (!up) return;
+    quiet = q; /* the sensors task only asks; GAP runs on the NimBLE host */
+    quiet_dirty = true;
+    ble_npl_callout_reset(&radio_call, 0);
 }
 
 static void advertise(void)
@@ -1592,7 +1619,11 @@ void ble_start(void)
     ble_npl_callout_init(&key_up, nimble_port_get_dflt_eventq(), key_release_cb, NULL);
     ble_npl_callout_init(&nus_tx_callout, nimble_port_get_dflt_eventq(), nus_drain, NULL);
     ble_npl_callout_init(&doze_call, nimble_port_get_dflt_eventq(), doze_apply, NULL);
+    ble_npl_callout_init(&radio_call, nimble_port_get_dflt_eventq(), radio_apply, NULL);
+    ble_npl_callout_init(&act_call, nimble_port_get_dflt_eventq(), act_apply, NULL);
     ble_npl_callout_init(&pair_call, nimble_port_get_dflt_eventq(), pair_watch, NULL);
+    nus_slot = heap_caps_malloc(NUS_SLOTS * NUS_CAP, MALLOC_CAP_SPIRAM);
+    if (!nus_slot) ESP_LOGE(TAG, "BLE init FAILED: UART queue");
     ble_npl_callout_reset(&pair_call, ble_npl_time_ms_to_ticks32(1000));
     nus_tx_ready = true;
     cmd_q = xQueueCreate(6, sizeof(char *));
@@ -1628,6 +1659,8 @@ void ble_start(void)
         ESP_LOGE(TAG, "BLE init FAILED: nimble_host task was not created, internal free %u",
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     } else ESP_LOGI(TAG, "nimble_host running, internal free %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-    if (cmd_q) xTaskCreate(cmd_worker, "blecmd", 6144, NULL, 5, &cmd_task);
+    if (!cmd_q) ESP_LOGE(TAG, "BLE init FAILED: command queue");
+    else if (xTaskCreate(cmd_worker, "blecmd", 6144, NULL, 5, &cmd_task) != pdPASS)
+        ESP_LOGE(TAG, "BLE init FAILED: blecmd task");
     up = true;
 }

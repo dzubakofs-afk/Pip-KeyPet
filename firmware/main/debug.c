@@ -770,4 +770,7 @@ static void debug_task(void *arg)
     }
 }
 
-void debug_start(void) { xTaskCreate(debug_task, "debug", 8192, NULL, 3, NULL); } /* was 4096: painting «Учёба» from here overflowed it and @S stopped */
+void debug_start(void)
+{
+    if (xTaskCreate(debug_task, "debug", 8192, NULL, 3, NULL) != pdPASS) ESP_LOGE("debug", "task FAILED: debug");
+} /* was 4096: painting «Учёба» from here overflowed it and @S stopped */
