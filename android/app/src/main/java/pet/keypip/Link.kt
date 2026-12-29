@@ -55,6 +55,9 @@ class PipHub(private val app: Context) : PipLink {
         private set
     override var state: PipState = PipState()
         private set
+    var weather: WeatherNow = WeatherNow()
+        private set
+    fun rememberWeather(now: WeatherNow) { weather = now; heard(state) }
     override var found: List<Seen> = emptyList()
         private set
     override var log: String = ""

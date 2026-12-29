@@ -19,6 +19,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import android.net.Uri
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -80,7 +85,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private val tabs = listOf("home" to "Дом", "weather" to "Погода", "look" to "Вид", "games" to "Игры", "settings" to "Настройки")
+private val tabs = pipTabs.map { it.id to it.label }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -108,35 +113,47 @@ internal fun Root(hub: PipHub, activity: ComponentActivity) {
             })
         },
         bottomBar = {
-            NavigationBar {
-                tabs.forEach { (id, label) ->
-                    NavigationBarItem(modifier = Modifier.testTag("tab-$id"), selected = route == id, onClick = {
-                        /* restoreState на «home» возвращал сохранённый стек и открывал погоду вместо дома */
-                        nav.navigate(id) {
-                            popUpTo("home") { saveState = id != "home" }
-                            launchSingleTop = true
-                            restoreState = id != "home"
-                        }
-                    }, icon = { Text(label.take(1)) }, label = { BarLabel(label) })
+            PipBar(if (root) route else "") { id ->
+                /* restoreState на «home» возвращал сохранённый стек и открывал погоду вместо дома */
+                nav.navigate(id) {
+                    popUpTo("home") { saveState = id != "home" }
+                    launchSingleTop = true
+                    restoreState = id != "home"
                 }
             }
         },
     ) { pad ->
-        NavHost(nav, startDestination = "home", modifier = Modifier.padding(pad)) {
+        NavHost(
+            nav,
+            startDestination = "home",
+            modifier = Modifier.padding(pad),
+            enterTransition = { fadeIn(tween(220)) + slideInHorizontally(tween(220)) { it / 10 } },
+            exitTransition = { fadeOut(tween(160)) },
+            popEnterTransition = { fadeIn(tween(220)) },
+            popExitTransition = { fadeOut(tween(160)) + slideOutHorizontally(tween(160)) { it / 10 } },
+        ) {
             composable("home", deepLinks = listOf(navDeepLink { uriPattern = "pip://home" })) {
                 // tick читается на каждом экране: иначе страница не перерисовывается, когда связь меняет фазу.
                 if (tick >= 0 && hub.phase != Phase.Connected && !prefs.getBoolean("demo", false))
                     PairScreen(hub.phase, hub.found, hub.log, { hub.start() }, { hub.connect(it) }, { hub.useDemo() })
                 else HomeScreen(hub.state, hub.phase, { hub.send(Protocol.op("find")) }, { hub.send(Protocol.op("pet")) },
-                    { hub.send(Protocol.set(mapOf("bright" to it))) }, { hub.send(Protocol.set(mapOf("vol" to it))) }) {
+                    { hub.send(Protocol.set(mapOf("bright" to it))) }, { hub.send(Protocol.set(mapOf("vol" to it))) },
+                    { nav.navigate("games") { popUpTo("home") { saveState = true }; launchSingleTop = true } },
+                    { nav.navigate("settings") { popUpTo("home") { saveState = true }; launchSingleTop = true } }) {
                     nav.navigate(if (it == Dest.About) "about" else it.name.lowercase())
                 }
             }
             composable("weather") {
                 if (tick < 0) return@composable
-                WeatherScreen(hub.state, celsius, { prefs.edit().putBoolean("c", it).apply() }) { city ->
+                WeatherScreen(hub.state, celsius, hub.weather, { prefs.edit().putBoolean("c", it).apply() }) { city ->
                     prefs.edit().putString("city", city).apply()
-                    Thread { try { openMeteo(city, prefs.getBoolean("c", true))?.let { hub.send(it) } } catch (_: Exception) {} }.start()
+                    Thread {
+                        try {
+                            val got = openMeteo(city, prefs.getBoolean("c", true)) ?: return@Thread
+                            hub.rememberWeather(got.second)
+                            hub.send(got.first)
+                        } catch (_: Exception) { }
+                    }.start()
                 }
             }
             composable("look") {
@@ -186,22 +203,49 @@ fun wmoToOwm(code: Int) = when (code) {
     else -> 800
 }
 
-fun openMeteo(city: String, celsius: Boolean): String? {
+fun openMeteo(city: String, celsius: Boolean): Pair<String, WeatherNow>? {
     return try {
-        val q = URLEncoder.encode(city.ifBlank { "Almaty" }, "UTF-8")
+        val q = URLEncoder.encode(city.ifBlank { "Moscow" }, "UTF-8")
         val geo = http("https://geocoding-api.open-meteo.com/v1/search?name=$q&count=1") ?: return null
         val lat = num(geo, "latitude") ?: return null
         val lon = num(geo, "longitude") ?: return null
         val name = Protocol.strField(geo, "name") ?: city
-        val fc = http("https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,relative_humidity_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&timezone=auto") ?: return null
+        val fc = http("https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,relative_humidity_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,weather_code&forecast_days=5&timezone=auto") ?: return null
         val t = num(fc, "temperature_2m") ?: return null
         val hum = (num(fc, "relative_humidity_2m") ?: 0.0).toInt()
-        val code = wmoToOwm((num(fc, "weather_code") ?: 0.0).toInt())
+        val wmo = (num(fc, "weather_code") ?: 0.0).toInt()
+        val code = wmoToOwm(wmo)
         val hi = num(fc, "temperature_2m_max") ?: t
         val lo = num(fc, "temperature_2m_min") ?: t
         fun k(c: Double) = (c + 273.15).toInt()
-        Protocol.weather(k(t), code, hum, k(hi), k(lo), name, if (celsius) "C" else "F")
+        val line = Protocol.weather(k(t), code, hum, k(hi), k(lo), name, if (celsius) "C" else "F")
+        val days = daily(fc)
+        line to WeatherNow(name, t.toInt(), code, hum, days)
     } catch (_: Exception) { null }
+}
+
+private fun daily(json: String): List<ForecastDay> {
+    fun arr(key: String): List<String> {
+        val from = json.indexOf("\"daily\"")
+        val i = json.indexOf("\"$key\"", if (from < 0) 0 else from)
+        if (i < 0) return emptyList()
+        val a = json.indexOf('[', i)
+        val b = json.indexOf(']', a)
+        if (a < 0 || b < 0) return emptyList()
+        return json.substring(a + 1, b).split(',').map { it.trim().trim('"') }
+    }
+    val time = arr("time")
+    val hi = arr("temperature_2m_max")
+    val lo = arr("temperature_2m_min")
+    val code = arr("weather_code")
+    val names = listOf("вс", "пн", "вт", "ср", "чт", "пт", "сб")
+    return time.indices.take(5).map { i ->
+        val label = try {
+            val d = java.time.LocalDate.parse(time[i])
+            names[d.dayOfWeek.value % 7]
+        } catch (_: Exception) { "${i + 1}" }
+        ForecastDay(label, hi.getOrNull(i)?.toDoubleOrNull()?.toInt() ?: 0, lo.getOrNull(i)?.toDoubleOrNull()?.toInt() ?: 0, wmoToOwm(code.getOrNull(i)?.toDoubleOrNull()?.toInt() ?: 0))
+    }
 }
 
 private fun http(url: String): String? {
@@ -240,8 +284,9 @@ class PipService : Service() {
                     try { Thread.sleep(45 * 60 * 1000L) } catch (_: InterruptedException) { break }
                     try {
                         val city = prefs.getString("city", null) ?: continue
-                        val line = openMeteo(city, prefs.getBoolean("c", true)) ?: continue
-                        hub.send(line)
+                        val got = openMeteo(city, prefs.getBoolean("c", true)) ?: continue
+                        hub.rememberWeather(got.second)
+                        hub.send(got.first)
                     } catch (_: Exception) { }
                 }
             }.start()
