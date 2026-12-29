@@ -19,6 +19,7 @@
    Everything the UI sees goes through phone.h, like the simulator's fake phone. */
 #include "board.h"
 #include "pipproto.h"
+#include "pairstate.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_random.h"
@@ -103,6 +104,34 @@ static void gb_call_act(const char *n);
 static uint16_t pair_conn = BLE_HS_CONN_HANDLE_NONE; /* the connection the numeric comparison is for */
 static volatile bool dozing, doze_dirty;
 static struct ble_npl_callout doze_call;
+static pair_state_t pair;
+static struct ble_npl_callout pair_call;
+static uint16_t host_conn_early = BLE_HS_CONN_HANDLE_NONE;
+static void advertise(void);
+static bool up, quiet;
+
+static bool peer_bonded(uint16_t conn)
+{
+    struct ble_gap_conn_desc d;
+    ble_addr_t peers[PAIR_BOND_MAX];
+    int n = 0;
+    if (ble_gap_conn_find(conn, &d)) return false;
+    if (ble_store_util_bonded_peers(peers, &n, PAIR_BOND_MAX)) return false;
+    for (int i = 0; i < n; i++)
+        if (peers[i].type == d.peer_id_addr.type && !memcmp(peers[i].val, d.peer_id_addr.val, 6)) return true;
+    return false;
+}
+
+static void pair_watch(struct ble_npl_event *ev)
+{
+    (void)ev;
+    int was = pair.left_s;
+    if (pair.left_s > 0) pair_tick(&pair, 1);
+    if (was > 0 && pair.left_s == 0 && ble_gap_adv_active()) ble_gap_adv_stop(), advertise();
+    if (up && !quiet && !ble_gap_adv_active() && b.conn == BLE_HS_CONN_HANDLE_NONE && host_conn_early == BLE_HS_CONN_HANDLE_NONE)
+        advertise(); /* a failed restart used to leave advertising off */
+    ble_npl_callout_reset(&pair_call, ble_npl_time_ms_to_ticks32(1000));
+}
 
 static void ui(void (*fn)(void *), void *arg) /* run UI code under the LVGL lock */
 {
@@ -867,7 +896,7 @@ static void gb_hello(void)
     bool ch = false;
     int pct = shell_battery_level(&ch);
     char line[72];
-    gb_send("{\"t\":\"ver\",\"fw\":\"1.4.2\",\"hw\":\"Pip\"}\r\n");
+    gb_send("{\"t\":\"ver\",\"fw\":\"1.5.0\",\"hw\":\"Pip\"}\r\n");
     snprintf(line, sizeof line, "{\"t\":\"status\",\"bat\":%d,\"chg\":%d}\r\n", pct < 0 ? 0 : pct, ch ? 1 : 0);
     gb_send(line);
 }
@@ -988,7 +1017,7 @@ static void host_remember(uint16_t conn) { addr_add(conn, hosts, &hosts_n, "host
 
 static void host_take(uint16_t conn)
 {
-    host_conn = conn;
+    host_conn = host_conn_early = conn;
     ESP_LOGI(TAG, "a computer connected: Pip is its remote");
     host_remember(conn); /* next time it is known at once, before it reads the report map */
     /* 7.5..15 ms between packets: a pointer that keeps up with the hand */
@@ -1221,6 +1250,12 @@ static int gap_event(struct ble_gap_event *e, void *arg)
     switch (e->type) {
     case BLE_GAP_EVENT_CONNECT:
         if (e->connect.status) { advertise(); break; }
+        if (!pair_allow(&pair, peer_bonded(e->connect.conn_handle))) {
+            ESP_LOGI(TAG, "new phone refused: pairing window closed");
+            ble_gap_terminate(e->connect.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+            advertise();
+            break;
+        }
         if (dozing) doze_dirty = true, ble_npl_callout_reset(&doze_call, ble_npl_time_ms_to_ticks32(200));
         if (e->connect.conn_handle < 8) since[e->connect.conn_handle] = esp_timer_get_time(), kind[e->connect.conn_handle] = 0;
         ble_gattc_read_by_uuid(e->connect.conn_handle, 1, 0xFFFF, BLE_UUID16_DECLARE(0x2A01), on_who_early, NULL);
@@ -1250,7 +1285,7 @@ static int gap_event(struct ble_gap_event *e, void *arg)
         if (e->disconnect.conn.conn_handle == pending) { ble_npl_callout_stop(&claim), pending = BLE_HS_CONN_HANDLE_NONE; advertise(); break; }
         if (e->disconnect.conn.conn_handle == pending2) { pending2 = BLE_HS_CONN_HANDLE_NONE; advertise(); break; }
         if (e->disconnect.conn.conn_handle == host_conn) {
-            host_conn = BLE_HS_CONN_HANDLE_NONE;
+            host_conn = host_conn_early = BLE_HS_CONN_HANDLE_NONE;
             ESP_LOGI(TAG, "the computer left");
             ui(ui_host_off, NULL);
             advertise();
@@ -1290,13 +1325,14 @@ static int gap_event(struct ble_gap_event *e, void *arg)
         if (c == pending) phone_take(pending); /* the debug page never asks for encryption */
         if (c == pending2) pending2 = BLE_HS_CONN_HANDLE_NONE;
         ESP_LOGI(TAG, "encryption on");
+        if (pair.left_s > 0) pair_bonded(&pair);
         if (kind_of(c) > 0) decide(c, kind_of(c)); /* it said so when it connected */
         else who_is(c);                         /* a phone or a computer: it says so itself */
         break;
     }
     case BLE_GAP_EVENT_REPEAT_PAIRING: { /* the phone forgot us: forget it too and pair again */
         struct ble_gap_conn_desc d;
-        if (!ble_gap_conn_find(e->repeat_pairing.conn_handle, &d)) ble_store_util_delete_peer(&d.peer_id_addr);
+        if (!ble_gap_conn_find(e->repeat_pairing.conn_handle, &d)) ble_store_util_delete_peer(&d.peer_id_addr), pair_phone_forgot(&pair);
         return BLE_GAP_REPEAT_PAIRING_RETRY;
     }
     case BLE_GAP_EVENT_NOTIFY_RX: {
@@ -1351,12 +1387,25 @@ static void bt_query(phone_bt_t *s)
     bt_peer(s, dbg_conn, PEER_DEBUG); /* may be the computer's own link: Chrome on the same Mac */
     bt_peer(s, pending, PEER_UNKNOWN);
     bt_peer(s, pending2, PEER_UNKNOWN);
-    s->advertising = ble_gap_adv_active();
-    ble_store_util_count(BLE_STORE_OBJ_TYPE_OUR_SEC, &s->bonds);
+    pair.advertising = ble_gap_adv_active();
+    ble_store_util_count(BLE_STORE_OBJ_TYPE_OUR_SEC, &pair.bonds);
+    s->advertising = pair_visible_to_new(&pair);
+    s->bonds = pair.bonds;
+    s->pair_left = pair.left_s;
+    uint8_t addr[6] = {0};
+    ble_hs_id_copy_addr(b.own_addr, addr, NULL);
+    snprintf(s->addr, sizeof s->addr, "%02X:%02X:%02X:%02X:%02X:%02X", addr[5], addr[4], addr[3], addr[2], addr[1], addr[0]);
 }
 
 static void bt_act(int what)
 {
+    if (what == BT_PAIR_START) {
+        pair_start(&pair);
+        if (ble_gap_adv_active()) ble_gap_adv_stop();
+        advertise();
+        ESP_LOGI(TAG, "pairing window %d s", pair.left_s);
+        return;
+    }
     if (what == BT_RECONNECT_PHONE) { /* drop the phone's link: iOS comes straight back and everything is looked up anew */
         if (b.connected) ble_gap_terminate(b.conn, BLE_ERR_REM_USER_CONN_TERM);
         return;
@@ -1366,13 +1415,16 @@ static void bt_act(int what)
     for (unsigned i = 0; i < sizeof cs / sizeof cs[0]; i++)
         if (cs[i] != BLE_HS_CONN_HANDLE_NONE) ble_gap_terminate(cs[i], BLE_ERR_REM_USER_CONN_TERM);
     ble_store_clear();
+    pair_forget_all(&pair);
     hosts_n = phones_n = 0;
     nvs_handle_t h;
     if (nvs_open("keypet", NVS_READWRITE, &h) == ESP_OK) nvs_erase_key(h, "hosts"), nvs_erase_key(h, "phones"), nvs_commit(h), nvs_close(h);
     ESP_LOGI(TAG, "forgot every bonded device");
 }
 
-static bool up, quiet; /* the host started; asleep in energy saving: off the air */
+void ble_forget_all(void) { bt_act(BT_FORGET_ALL); }
+
+/* up and quiet are declared with the pairing watch */
 static void doze_apply(struct ble_npl_event *ev)
 {
     (void)ev;
@@ -1420,7 +1472,15 @@ static void advertise(void)
                                   3, 0x03, 0x12, 0x18,    /* services: HID */
                                   3, 0x19, 0xC1, 0x03,    /* appearance: keyboard */
                                   4, 0x09, 'P', 'i', 'p'}; /* name */
-    if (phone_os() == PHONE_OS_ANDROID) {
+    if (pair.left_s > 0) {
+        /* pairing window: the companion looks for the name Pip and the Nordic UART UUID */
+        uint8_t a[26] = {2, 0x01, 0x06, 4, 0x09, 'P', 'i', 'p', 17, 0x07};
+        memcpy(a + 10, NUS.value, 16);
+        ble_svc_gap_device_name_set("Pip");
+        ble_gap_adv_set_data(a, sizeof a);
+        uint8_t rsp[] = {3, 0x03, 0x12, 0x18};
+        ble_gap_adv_rsp_set_data(rsp, sizeof rsp);
+    } else if (phone_os() == PHONE_OS_ANDROID) {
         /* Gadgetbridge's scan filter is the Nordic UART UUID, and the name must match Bangle\.js.*.
            iPhone mode keeps the bytes above and the GAP name Pip. */
         uint8_t a[29] = {2, 0x01, 0x06, 3, 0x03, 0x12, 0x18, 3, 0x19, 0xC1, 0x03, 17, 0x07};
@@ -1512,6 +1572,8 @@ void ble_start(void)
     ble_npl_callout_init(&key_up, nimble_port_get_dflt_eventq(), key_release_cb, NULL);
     ble_npl_callout_init(&nus_tx_callout, nimble_port_get_dflt_eventq(), nus_drain, NULL);
     ble_npl_callout_init(&doze_call, nimble_port_get_dflt_eventq(), doze_apply, NULL);
+    ble_npl_callout_init(&pair_call, nimble_port_get_dflt_eventq(), pair_watch, NULL);
+    ble_npl_callout_reset(&pair_call, ble_npl_time_ms_to_ticks32(1000));
     nus_tx_ready = true;
     cmd_q = xQueueCreate(6, sizeof(char *));
     xTaskCreate(cmd_worker, "blecmd", 8192, NULL, 5, &cmd_task);

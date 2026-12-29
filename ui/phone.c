@@ -1397,8 +1397,11 @@ static void bt_update(lv_timer_t *t)
     }
     int unknown = 0;
     for (int i = 0; i < s.n; i++) unknown += s.peer[i].role == PEER_UNKNOWN;
-    char i[96];
-    snprintf(i, sizeof i, "виден новым: %s · сопряжено: %d%s", s.advertising ? "да" : "нет", s.bonds, unknown ? " · кто-то опознаётся" : "");
+    char i[140];
+    if (s.pair_left > 0)
+        snprintf(i, sizeof i, "виден новым: да · %d с · %s", s.pair_left, s.addr);
+    else
+        snprintf(i, sizeof i, "виден новым: нет · сопряжено: %d · %s%s", s.bonds, s.addr, unknown ? " · кто-то опознаётся" : "");
     lv_label_set_text(bt.info, th_label(i));
     if (bt.forget_at && lv_tick_elaps(bt.forget_at) > 3000)
         bt.forget_at = 0, lv_label_set_text(lv_obj_get_child(bt.forget, 0), th_label("забыть всё"));
@@ -1433,6 +1436,14 @@ void phone_bt_open(lv_obj_t *scr)
     bt.forget = th_button_at(scr, 262, 312, 160, "забыть всё", false, bt_forget);
     bt_update(NULL);
     bt.timer = lv_timer_create(bt_update, 1000, NULL);
+}
+
+bool phone_bt_button(int id)
+{
+    if (id != 0) return false; /* top button opens the pairing window; bottom still leaves */
+    if (bt.act) bt.act(BT_PAIR_START);
+    bt_update(NULL);
+    return true;
 }
 
 void phone_bt_close(void)

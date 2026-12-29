@@ -72,11 +72,12 @@ typedef struct {
     int role, rssi, secs;               /* rssi in dBm (0: unknown), how long it has been connected */
     bool encrypted, bonded, ready, ancs, ams, cts, hid; /* ready..cts: the phone's services; hid: media keys, no AMS */
 } phone_peer_t;
-typedef struct { int n, bonds; bool advertising; phone_peer_t peer[5]; } phone_bt_t;
-enum { BT_RECONNECT_PHONE, BT_FORGET_ALL };
+typedef struct { int n, bonds, pair_left; bool advertising; char addr[18]; phone_peer_t peer[5]; } phone_bt_t;
+enum { BT_RECONNECT_PHONE, BT_FORGET_ALL, BT_PAIR_START };
 void phone_on_bt(void (*query)(phone_bt_t *out), void (*act)(int what));
 void phone_bt_open(lv_obj_t *scr);
 void phone_bt_close(void);
+bool phone_bt_button(int id);
 void phone_set_privacy(int mode);
 int phone_privacy(void);
 void phone_on_privacy(void (*cb)(int mode)); /* the host keeps the choice */

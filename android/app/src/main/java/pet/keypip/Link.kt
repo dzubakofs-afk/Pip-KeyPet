@@ -25,7 +25,7 @@ import java.util.UUID
 
 enum class Phase { Off, NeedPermission, NeedLocation, Searching, Connecting, Bonding, Connected, Lost }
 
-data class Seen(val name: String, val address: String, val rssi: Int)
+data class Seen(val name: String, val address: String, val rssi: Int, val pip: Boolean = false)
 
 interface PipLink {
     val phase: Phase
@@ -160,8 +160,9 @@ class PipHub(private val app: Context) : PipLink {
                 val name = rec ?: dev
                 note("scan ${result.device.address} rssi=${result.rssi} name=${name ?: "—"} rec=${rec ?: "—"}")
                 if (phase == Phase.Connecting || phase == Phase.Bonding || phase == Phase.Connected) return
-                if (!isPipName(name)) return
-                val row = Seen(name!!, result.device.address, result.rssi)
+                val uuids = result.scanRecord?.serviceUuids?.map { it.uuid } ?: emptyList()
+                val pip = isPipName(name) || uuids.contains(NUS)
+                val row = Seen(name ?: result.device.address, result.device.address, result.rssi, pip)
                 seen[row.address] = row
                 found = seen.values.toList()
                 phaseHeard(phase)
