@@ -1399,9 +1399,9 @@ static void bt_update(lv_timer_t *t)
     for (int i = 0; i < s.n; i++) unknown += s.peer[i].role == PEER_UNKNOWN;
     char i[140];
     if (s.pair_left > 0)
-        snprintf(i, sizeof i, "виден новым: да · %d с · %s", s.pair_left, s.addr);
+        snprintf(i, sizeof i, "новым да · %d с · эфир %s", s.pair_left, s.radio ? "да" : "нет");
     else
-        snprintf(i, sizeof i, "виден новым: нет · сопряжено: %d · %s%s", s.bonds, s.addr, unknown ? " · кто-то опознаётся" : "");
+        snprintf(i, sizeof i, "новым нет · эфир %s · связок %d", s.radio ? "да" : "нет", s.bonds);
     lv_label_set_text(bt.info, th_label(i));
     if (bt.addr) lv_label_set_text(bt.addr, s.addr[0] ? s.addr : "--");
     if (bt.forget_at && lv_tick_elaps(bt.forget_at) > 3000)
@@ -1423,7 +1423,7 @@ void phone_bt_open(lv_obj_t *scr)
 {
     bt.scr = scr, bt.forget_at = 0;
     th_header(scr, "пип-01 // bluetooth", 40);
-    bt.addr = th_text_at(scr, th->body ? th->body : th->small, th->text, "", -1, 246);
+    bt.addr = th_text_at(scr, th->small, th->text, "", -1, 52);
     static const int top[3] = {78, 160, 218}; /* the phone's row has a second line */
     for (int r = 0; r < 3; r++) {
         bt.rows[r][0] = th_text_at(scr, th->small, th->text, "", 66, top[r]);

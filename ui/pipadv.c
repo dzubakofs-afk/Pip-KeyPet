@@ -9,7 +9,8 @@ static const uint8_t NUS_LE[16] = {
 int pip_adv_build(uint8_t adv[PIP_ADV_MAX], int *adv_n, uint8_t rsp[PIP_ADV_MAX], int *rsp_n, bool pairing)
 {
     int n = 0;
-    adv[n++] = 2, adv[n++] = 0x01, adv[n++] = pairing ? 0x06 : 0x05;
+    (void)pairing;
+    adv[n++] = 2, adv[n++] = 0x01, adv[n++] = 0x06; /* general discoverable, connectable undirected */
     adv[n++] = 17, adv[n++] = 0x07;
     memcpy(adv + n, NUS_LE, 16), n += 16;
     adv[n++] = 5, adv[n++] = 0xFF, adv[n++] = 0xFF, adv[n++] = 0xFF, adv[n++] = 'P', adv[n++] = 'i';

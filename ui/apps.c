@@ -2380,7 +2380,7 @@ const app_t apps[] = {
     {.id = "mine", .name = "Сапёр", .icon = ICON_MINE, .color = 0xFF9F0A, .open = mine_open_app, .close = mine_close_app,
      .awake = true, .group = "games"},
     {.id = "tetris", .name = "Тетрис", .icon = ICON_TETRIS, .color = 0xBF5AF2, .open = tetris_open, .close = tetris_close,
-     .button = tetris_button, .awake = true, .group = "games"},
+     .button = tetris_button, .vertical = true, .awake = true, .group = "games"},
 };
 const int app_total = sizeof apps / sizeof apps[0];
 const int app_count = app_total - 9; /* the games above are not in the menu */

@@ -8,4 +8,5 @@ void fake_phone(char kind, int arg);
 const char *fake_phone_last(void); /* the last command the keychain sent, "" if none */
 int fake_phone_shots(void);        /* photos taken with the shutter */
 void fake_host(int arg);              /* the fake computer: 0 gone, 1 asks to pair, 2 paired and back */
+void fake_bt_state(int mode);         /* 0 idle, 1 pairing window, 2 phone connected, 3 bonds full */
 const char *fake_host_report(void); /* "host=on clicks=.. prevs=.. mx=.. my=..": what the remote sent it */

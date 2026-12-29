@@ -128,9 +128,9 @@ static void pair_watch(struct ble_npl_event *ev)
     (void)ev;
     int was = pair.left_s;
     if (pair.left_s > 0) pair_tick(&pair, 1);
-    if (was > 0 && pair.left_s == 0 && ble_gap_adv_active()) ble_gap_adv_stop(), advertise();
-    if (up && !quiet && !ble_gap_adv_active() && b.conn == BLE_HS_CONN_HANDLE_NONE && host_conn_early == BLE_HS_CONN_HANDLE_NONE)
-        advertise(); /* a failed restart used to leave advertising off */
+    if (was > 0 && pair.left_s == 0 && ble_gap_adv_active()) { ESP_LOGI(TAG, "adv stop: pairing window ended"); ble_gap_adv_stop(); advertise(); }
+    if (up && !quiet && !ble_gap_adv_active())
+        { ESP_LOGI(TAG, "adv watchdog: not advertising, starting again"); advertise(); }
     ble_npl_callout_reset(&pair_call, ble_npl_time_ms_to_ticks32(1000));
 }
 
@@ -897,7 +897,7 @@ static void gb_hello(void)
     bool ch = false;
     int pct = shell_battery_level(&ch);
     char line[72];
-    gb_send("{\"t\":\"ver\",\"fw\":\"1.6.0\",\"hw\":\"Pip\"}\r\n");
+    gb_send("{\"t\":\"ver\",\"fw\":\"1.6.1\",\"hw\":\"Pip\"}\r\n");
     snprintf(line, sizeof line, "{\"t\":\"status\",\"bat\":%d,\"chg\":%d}\r\n", pct < 0 ? 0 : pct, ch ? 1 : 0);
     gb_send(line);
 }
@@ -1392,6 +1392,7 @@ static void bt_query(phone_bt_t *s)
     pair.advertising = ble_gap_adv_active();
     ble_store_util_count(BLE_STORE_OBJ_TYPE_OUR_SEC, &pair.bonds);
     s->advertising = pair_visible_to_new(&pair);
+    s->radio = ble_gap_adv_active();
     s->bonds = pair.bonds;
     s->pair_left = pair.left_s;
     uint8_t addr[6] = {0};
@@ -1403,7 +1404,7 @@ static void bt_act(int what)
 {
     if (what == BT_PAIR_START) {
         pair_start(&pair);
-        if (ble_gap_adv_active()) ble_gap_adv_stop();
+        if (ble_gap_adv_active()) { ESP_LOGI(TAG, "adv stop: pairing window opened"); ble_gap_adv_stop(); }
         advertise();
         ESP_LOGI(TAG, "pairing window %d s", pair.left_s);
         return;
@@ -1438,7 +1439,7 @@ static void doze_apply(struct ble_npl_event *ev)
 {
     (void)ev;
     if (!up || quiet) return;
-    if (ble_gap_adv_active()) ble_gap_adv_stop();
+    if (ble_gap_adv_active()) { ESP_LOGI(TAG, "adv stop: sleep interval"); ble_gap_adv_stop(); }
     advertise();
     const uint16_t cs[] = {b.conn, host_conn};
     for (unsigned i = 0; i < sizeof cs / sizeof cs[0]; i++) {
@@ -1467,6 +1468,7 @@ void ble_quiet(bool q)
     if (!up) return;
     quiet = q;
     if (!q) { advertise(); ESP_LOGI(TAG, "awake: advertising again"); return; }
+    ESP_LOGI(TAG, "adv stop: quiet");
     ble_gap_adv_stop();
     const uint16_t cs[] = {b.conn, host_conn, dbg_conn, pending, pending2}; /* the iPhone reconnects by itself when we are back */
     for (unsigned i = 0; i < sizeof cs / sizeof cs[0]; i++)
@@ -1476,7 +1478,7 @@ void ble_quiet(bool q)
 
 static void advertise(void)
 {
-    if (quiet) return; /* a link that just went down would call us back on air */
+    if (quiet) { ESP_LOGI(TAG, "adv skip: quiet"); return; } /* a link that just went down would call us back on air */
     /* Name, NUS UUID and the "Pi" marker do not fit in one 31-byte packet together with the old HID fields.
        The name rides in the scan response; the UUID and the marker stay in the advertisement. */
     uint8_t adv[PIP_ADV_MAX], rsp[PIP_ADV_MAX];
@@ -1486,14 +1488,14 @@ static void advertise(void)
     ble_svc_gap_device_name_set("Pip");
     ble_gap_adv_set_data(adv, adv_n);
     ble_gap_adv_rsp_set_data(rsp, rsp_n);
-    if (ble_gap_adv_active()) return;
-    struct ble_gap_adv_params p = {.conn_mode = BLE_GAP_CONN_MODE_UND,
-                                   .disc_mode = pairing ? BLE_GAP_DISC_MODE_GEN : BLE_GAP_DISC_MODE_LTD};
+    if (ble_gap_adv_active()) { ESP_LOGI(TAG, "adv already on, payload refreshed, pairing %d", pairing); return; }
+    struct ble_gap_adv_params p = {.conn_mode = BLE_GAP_CONN_MODE_UND, .disc_mode = BLE_GAP_DISC_MODE_GEN};
     if (dozing) { /* 0.625 ms units: about 0.8 .. 1.2 s, still findable, far fewer radio wakes */
         p.itvl_min = 1280;
         p.itvl_max = 1920;
     }
     int rc = ble_gap_adv_start(b.own_addr, NULL, BLE_HS_FOREVER, &p, gap_event, NULL);
+    ESP_LOGI(TAG, "adv start rc=%d pairing=%d doze=%d bytes=%d/%d", rc, pairing, dozing, adv_n, rsp_n);
     if (rc) ESP_LOGW(TAG, "advertising failed: %d", rc);
 }
 
@@ -1520,7 +1522,7 @@ static void gatt_layout_check(void)
 static void ble_os_changed(int os)
 {
     if (!up) return;
-    if (ble_gap_adv_active()) ble_gap_adv_stop();
+    if (ble_gap_adv_active()) { ESP_LOGI(TAG, "adv stop: phone mode changed"); ble_gap_adv_stop(); }
     advertise();
     ble_svc_gatt_changed(0x0001, 0xFFFF); /* ask it to read the report map again; forgetting Pip is still the sure way */
     if (b.connected) ble_gap_terminate(b.conn, BLE_ERR_REM_USER_CONN_TERM);
