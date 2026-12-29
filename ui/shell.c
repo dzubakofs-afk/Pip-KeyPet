@@ -1480,7 +1480,7 @@ void shell_choose_menu(int style)
 {
     shell_menu_load(style);
     shell_set_menu_style(menu_pick);
-    if (menu_save) menu_save();
+    if (menu_save) menu_save(); /* the firmware posts a delayed NVS write; it must not commit here */
 }
 
 void shell_set_menu_style(int style)

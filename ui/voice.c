@@ -24,6 +24,7 @@ typedef struct { syl_t s[MAX_SYL]; int n; } phrase_t;
 static struct {
     int rate;
     float volume;
+    bool muted;
     phrase_t cur;
     volatile int pending; /* set by voice_say from the UI side, picked up by the audio side */
     int i;                /* current syllable, == cur.n when idle */
@@ -146,7 +147,7 @@ void voice_say(int sound)
 }
 static void voice_clip_play(const int16_t *pcm, int n, float gain)
 {
-    if (!pcm || n <= 0 || v.volume <= 0) return;
+    if (!pcm || n <= 0 || v.muted || v.volume <= 0) return;
     v.clip_i = v.clip_n; /* idle while the pointer changes */
     v.clip = pcm, v.clip_n = n, v.clip_gain = gain < 0 ? 0 : gain;
     v.clip_i = 0;
@@ -158,6 +159,8 @@ void voice_clip(const int16_t *pcm, int n, float gain)
 void voice_clip_alert(const int16_t *pcm, int n, float gain) { voice_clip_play(pcm, n, gain); }
 void voice_set_volume(float vol) { v.volume = vol < 0 ? 0 : vol > 1 ? 1 : vol; }
 float voice_volume(void) { return v.volume; }
+void voice_set_mute(bool on) { v.muted = on; }
+bool voice_muted(void) { return v.muted; }
 bool voice_busy(void) { return v.pending >= 0 || v.i < v.cur.n || (v.clip && v.clip_i < v.clip_n); }
 
 const char *voice_name(int sound)
@@ -199,12 +202,12 @@ bool voice_render(int16_t *out, int n)
             }
             v.t += dt;
         }
-        y *= v.volume * 0.6f;
+        y *= (v.muted ? 0.f : v.volume) * 0.6f;
         y = y / (1 + fabsf(y)); /* soft clip */
         {
             int s = (int)(y * 32000);
             if (v.clip && v.clip_i < v.clip_n) /* the charger chime sits under the voice */
-                s += (int)(v.clip[v.clip_i++] * v.clip_gain * v.volume);
+                s += (int)(v.clip[v.clip_i++] * v.clip_gain * (v.muted ? 0.f : v.volume));
             if (s > 32767) s = 32767;
             if (s < -32768) s = -32768;
             out[k] = (int16_t)s;
