@@ -76,4 +76,28 @@ class ProtocolTest {
         fake.feed("P1 {\"op\":\"nope\"}")
         assertEquals(80, fake.state.bright)
     }
+
+    @Test fun fakeLinkSurvivesBurstsGarbageAndACutState() {
+        val fake = FakePip()
+        repeat(30) {
+            val lines = fake.feed("P1 {\"op\":\"get_state\"}")
+            assertTrue(lines.any { it.contains("\"t\":\"state\"") })
+            fake.feed("P1 {\"op\":\"pet\"}")
+        }
+        assertEquals(1, fake.feed("P1 {not json").size)
+        val state = fake.stateJson()
+        val half = state.substring(0, state.length / 2)
+        assertFalse(half.contains("\"maze\""))
+        val fresh = FakePip()
+        val again = fresh.feed("P1 {\"op\":\"get_state\"}")
+        assertTrue(again.last().contains("\"t\":\"state\""))
+        assertEquals(state, chunked(state, 23).joinToString(""))
+        assertTrue(chunked(state, 23).all { it.length <= 20 })
+        assertEquals(state, chunked(state, 517).joinToString(""))
+    }
+
+    private fun chunked(s: String, mtu: Int): List<String> {
+        val n = (mtu - 3).coerceAtLeast(20)
+        return s.chunked(n)
+    }
 }

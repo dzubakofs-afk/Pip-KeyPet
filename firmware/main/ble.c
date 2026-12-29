@@ -36,6 +36,9 @@
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
 #include "shell.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -533,20 +536,92 @@ static int nus_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
 static void gb_feed(const uint8_t *d, int n);
 
 void ble_nus_send(const char *s);
-static void gb_send(const char *s) /* chunked to the link MTU: a notify bigger than that is dropped */
+
+/* Notifications leave only from the NimBLE host, and never by spinning. 1.4.0 sent them
+   from the caller: the subscribe callback runs on the host, a full buffer returned EBUSY,
+   and the retry delay ran on that same host, so the buffer never drained. The LVGL task
+   then hit the same loop on the next mood line and the glass froze until a reboot. */
+#define NUS_SLOTS 6
+#define NUS_CAP 960
+static char nus_slot[NUS_SLOTS][NUS_CAP];
+static uint8_t nus_r, nus_w, nus_n;
+static int nus_off;
+static portMUX_TYPE nus_mux = portMUX_INITIALIZER_UNLOCKED;
+static struct ble_npl_callout nus_tx_callout;
+static bool nus_tx_ready;
+
+static void nus_kick(void)
 {
+    if (nus_tx_ready) ble_npl_callout_reset(&nus_tx_callout, 0);
+}
+
+static void nus_drop_locked(void)
+{
+    nus_r = nus_w = nus_n = 0;
+    nus_off = 0;
+}
+
+static void nus_drain(struct ble_npl_event *ev)
+{
+    (void)ev;
     uint16_t c = gb_conn;
-    if (c == BLE_HS_CONN_HANDLE_NONE || !nus_tx || !s) return;
-    int n = (int)strlen(s), mtu = ble_att_mtu(c) - 3;
-    if (mtu < 20) mtu = 20;
-    for (int at = 0; at < n;) {
-        int k = n - at < mtu ? n - at : mtu;
-        struct os_mbuf *om = ble_hs_mbuf_from_flat(s + at, (uint16_t)k);
+    if (c == BLE_HS_CONN_HANDLE_NONE || !nus_tx) return;
+    for (int budget = 0; budget < 6; budget++) {
+        char line[NUS_CAP];
+        int off;
+        portENTER_CRITICAL(&nus_mux);
+        if (!nus_n) { portEXIT_CRITICAL(&nus_mux); return; }
+        memcpy(line, nus_slot[nus_r], NUS_CAP);
+        off = nus_off;
+        portEXIT_CRITICAL(&nus_mux);
+        int n = (int)strlen(line);
+        int mtu = ble_att_mtu(c) - 3;
+        if (mtu < 20) mtu = 20;
+        if (off > n) off = n;
+        int k = n - off < mtu ? n - off : mtu;
+        if (k <= 0) {
+            portENTER_CRITICAL(&nus_mux);
+            if (nus_n) { nus_r = (uint8_t)((nus_r + 1) % NUS_SLOTS); nus_n--; nus_off = 0; }
+            portEXIT_CRITICAL(&nus_mux);
+            continue;
+        }
+        struct os_mbuf *om = ble_hs_mbuf_from_flat(line + off, (uint16_t)k);
         int rc = om ? ble_gatts_notify_custom(c, nus_tx, om) : BLE_HS_ENOMEM;
-        if (rc == BLE_HS_ENOMEM || rc == BLE_HS_EBUSY) { vTaskDelay(pdMS_TO_TICKS(5)); continue; }
-        if (rc) return;
-        at += k;
+        if (rc == BLE_HS_ENOMEM || rc == BLE_HS_EBUSY) {
+            ble_npl_callout_reset(&nus_tx_callout, ble_npl_time_ms_to_ticks32(10));
+            return;
+        }
+        if (rc) { /* the link is gone: the rest of this queue is for nobody */
+            portENTER_CRITICAL(&nus_mux);
+            nus_drop_locked();
+            portEXIT_CRITICAL(&nus_mux);
+            return;
+        }
+        off += k;
+        portENTER_CRITICAL(&nus_mux);
+        if (off >= n) {
+            if (nus_n) { nus_r = (uint8_t)((nus_r + 1) % NUS_SLOTS); nus_n--; }
+            nus_off = 0;
+        } else nus_off = off;
+        portEXIT_CRITICAL(&nus_mux);
     }
+    portENTER_CRITICAL(&nus_mux);
+    bool more = nus_n > 0;
+    portEXIT_CRITICAL(&nus_mux);
+    if (more) ble_npl_callout_reset(&nus_tx_callout, 0);
+}
+
+static void gb_send(const char *s) /* queue only: the host drains it, the caller never waits */
+{
+    if (!s || !s[0]) return;
+    portENTER_CRITICAL(&nus_mux);
+    if (nus_n < NUS_SLOTS) {
+        snprintf(nus_slot[nus_w], NUS_CAP, "%s", s);
+        nus_w = (uint8_t)((nus_w + 1) % NUS_SLOTS);
+        nus_n++;
+    }
+    portEXIT_CRITICAL(&nus_mux);
+    nus_kick();
 }
 
 void ble_nus_send(const char *s) { gb_send(s); }
@@ -737,12 +812,45 @@ static void gb_line(char *s)
 static char *gb_buf;
 static int gb_len, gb_skip;
 
+static void gb_hello(void);
+static void gb_line(char *s);
+static QueueHandle_t cmd_q;
+static TaskHandle_t cmd_task;
+static volatile bool hello_pending;
+
+static void cmd_push(const char *s)
+{
+    if (!cmd_q || !s) return;
+    char *copy = heap_caps_malloc(strlen(s) + 1, MALLOC_CAP_SPIRAM);
+    if (!copy) return;
+    memcpy(copy, s, strlen(s) + 1);
+    if (xQueueSend(cmd_q, &copy, 0) != pdTRUE) free(copy);
+}
+
+static void cmd_worker(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50));
+        if (hello_pending) {
+            hello_pending = false;
+            gb_hello();
+            cmd_push("P1 {\"op\":\"get_state\"}");
+        }
+        char *line = NULL;
+        while (cmd_q && xQueueReceive(cmd_q, &line, 0) == pdTRUE) {
+            gb_line(line);
+            free(line);
+        }
+    }
+}
+
 static void gb_feed(const uint8_t *d, int n)
 {
     if (!gb_buf && !(gb_buf = heap_caps_malloc(GB_LINE_MAX, MALLOC_CAP_SPIRAM))) return;
     for (int i = 0; i < n; i++) {
         if (d[i] == '\n') {
-            if (!gb_skip) { gb_buf[gb_len] = 0; gb_line(gb_buf); }
+            if (!gb_skip) { gb_buf[gb_len] = 0; cmd_push(gb_buf); } /* UI lock stays off the NimBLE host */
             gb_len = 0;
             gb_skip = 0;
         } else if (gb_skip) {
@@ -1090,18 +1198,17 @@ static int dbg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
 
 bool ble_debug_on(void) { return dbg_conn != BLE_HS_CONN_HANDLE_NONE; }
 
-void ble_debug_send(const char *s, int n) /* notifications as big as the link allows; waits when the buffers are full */
+void ble_debug_send(const char *s, int n) /* one try per chunk: a full buffer drops the line, it does not stall the caller */
 {
     uint16_t c = dbg_conn;
-    if (c == BLE_HS_CONN_HANDLE_NONE) return;
+    if (c == BLE_HS_CONN_HANDLE_NONE || !s || n <= 0) return;
     int mtu = ble_att_mtu(c) - 3;
     if (mtu < 20) mtu = 20;
     for (int at = 0; at < n;) {
         int k = n - at < mtu ? n - at : mtu;
         struct os_mbuf *om = ble_hs_mbuf_from_flat(s + at, (uint16_t)k);
         int rc = om ? ble_gatts_notify_custom(c, dbg_tx, om) : BLE_HS_ENOMEM;
-        if (rc == BLE_HS_ENOMEM || rc == BLE_HS_EBUSY) { vTaskDelay(pdMS_TO_TICKS(5)); continue; }
-        if (rc) return; /* gone */
+        if (rc) return; /* busy or gone: the next status line is a second away */
         at += k;
     }
 }
@@ -1125,7 +1232,12 @@ static int gap_event(struct ble_gap_event *e, void *arg)
         advertise();
         break;
     case BLE_GAP_EVENT_DISCONNECT:
-        if (e->disconnect.conn.conn_handle == gb_conn) gb_conn = BLE_HS_CONN_HANDLE_NONE, gb_len = 0;
+        if (e->disconnect.conn.conn_handle == gb_conn) {
+            gb_conn = BLE_HS_CONN_HANDLE_NONE, gb_len = 0, gb_skip = 0, hello_pending = false;
+            portENTER_CRITICAL(&nus_mux);
+            nus_drop_locked();
+            portEXIT_CRITICAL(&nus_mux);
+        }
         if (e->disconnect.conn.conn_handle == dbg_conn) {
             dbg_conn = BLE_HS_CONN_HANDLE_NONE;
             ESP_LOGI(TAG, "debug page left");
@@ -1198,10 +1310,15 @@ static int gap_event(struct ble_gap_event *e, void *arg)
         if (e->subscribe.attr_handle == nus_tx) {
             if (e->subscribe.cur_notify) {
                 gb_conn = e->subscribe.conn_handle;
-                gb_hello();
-                piplink_line("P1 {\"op\":\"get_state\"}");
+                hello_pending = true; /* hello and get_state run on the command task, not in this callback */
+                if (cmd_task) xTaskNotifyGive(cmd_task);
             }
-            else if (gb_conn == e->subscribe.conn_handle) gb_conn = BLE_HS_CONN_HANDLE_NONE;
+            else if (gb_conn == e->subscribe.conn_handle) {
+                gb_conn = BLE_HS_CONN_HANDLE_NONE;
+                portENTER_CRITICAL(&nus_mux);
+                nus_drop_locked();
+                portEXIT_CRITICAL(&nus_mux);
+            }
         }
         break;
     }
@@ -1359,6 +1476,10 @@ void ble_start(void)
     ble_npl_callout_init(&again, nimble_port_get_dflt_eventq(), look_again, NULL);
     ble_npl_callout_init(&claim, nimble_port_get_dflt_eventq(), claim_phone, NULL);
     ble_npl_callout_init(&key_up, nimble_port_get_dflt_eventq(), key_release_cb, NULL);
+    ble_npl_callout_init(&nus_tx_callout, nimble_port_get_dflt_eventq(), nus_drain, NULL);
+    nus_tx_ready = true;
+    cmd_q = xQueueCreate(6, sizeof(char *));
+    xTaskCreate(cmd_worker, "blecmd", 8192, NULL, 5, &cmd_task);
     ble_hs_cfg.sync_cb = on_sync;
     ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
     ble_hs_cfg.sm_io_cap = BLE_HS_IO_DISPLAY_YESNO; /* numeric comparison: secure, and one button press */

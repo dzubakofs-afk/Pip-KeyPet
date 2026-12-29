@@ -68,6 +68,7 @@ class PipHub(private val app: Context) : PipLink {
     private var rx: BluetoothGattCharacteristic? = null
     private var mtu = 23
     private var retries = 0
+    private var gen = 0 /* callbacks from a closed GATT must not start another connect */
     private var ready = false
     private var writing = false
     private val out = ArrayDeque<ByteArray>()
@@ -107,6 +108,10 @@ class PipHub(private val app: Context) : PipLink {
 
     override fun start() {
         if (prefs.getBoolean("demo", false)) { useDemo(); return }
+        if (phase == Phase.Connecting || phase == Phase.Bonding || phase == Phase.Connected) {
+            note("уже соединяюсь, второй поиск не начинаю")
+            return
+        }
         ensureBond()
         val mgr = app.getSystemService(BluetoothManager::class.java)
         val adapter = mgr?.adapter
@@ -126,7 +131,7 @@ class PipHub(private val app: Context) : PipLink {
 
     override fun connect(address: String) {
         val adapter = app.getSystemService(BluetoothManager::class.java)?.adapter ?: return
-        stopScan(adapter)
+        stopScan(adapter) /* one device, and the scan stays off until this attempt ends */
         prefs.edit().putString("mac", address).putBoolean("demo", false).apply()
         demo = null
         retries = 0
@@ -154,6 +159,7 @@ class PipHub(private val app: Context) : PipLink {
                 val dev = result.device.name
                 val name = rec ?: dev
                 note("scan ${result.device.address} rssi=${result.rssi} name=${name ?: "—"} rec=${rec ?: "—"}")
+                if (phase == Phase.Connecting || phase == Phase.Bonding || phase == Phase.Connected) return
                 if (!isPipName(name)) return
                 val row = Seen(name!!, result.device.address, result.rssi)
                 seen[row.address] = row
@@ -182,60 +188,74 @@ class PipHub(private val app: Context) : PipLink {
     @SuppressLint("MissingPermission")
     private fun openGatt(device: BluetoothDevice, auto: Boolean) {
         closeGatt()
+        val mine = ++gen
         setPhase(Phase.Connecting)
         note("connectGatt ${device.address} auto=$auto bond=${device.bondState}")
         if (device.bondState == BluetoothDevice.BOND_BONDING) setPhase(Phase.Bonding)
         try {
             gatt = device.connectGatt(app, auto, cb, BluetoothDevice.TRANSPORT_LE)
+            if (gatt == null) fail("телефон не открыл соединение")
         } catch (e: SecurityException) { note("connect ${e.message}"); setPhase(Phase.NeedPermission) }
+        if (mine != gen) return
+    }
+
+    private fun fail(why: String) {
+        note(why)
+        closeGatt()
+        setPhase(Phase.Lost)
     }
 
     private val cb = object : BluetoothGattCallback() {
         @SuppressLint("MissingPermission")
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+            if (g !== gatt) { note("чужой gatt, закрываю"); try { g.close() } catch (_: Exception) {}; return }
             note("gatt state=$newState status=$status")
             if (status == 133 && retries < 3) {
                 retries++
-                note("133, повтор $retries")
-                g.close()
+                val wait = 400L * retries
+                val mine = gen
+                note("133, повтор $retries через ${wait} мс")
+                try { g.close() } catch (_: Exception) {}
                 gatt = null
-                Handler(Looper.getMainLooper()).post { openGatt(g.device, false) }
+                Handler(Looper.getMainLooper()).postDelayed({
+                    if (mine == gen && phase != Phase.Connected) openGatt(g.device, false)
+                }, wait)
                 return
             }
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                 ready = false
                 g.requestMtu(247)
             } else {
-                ready = false
-                rx = null
-                setPhase(Phase.Lost)
-                g.close()
+                fail(if (status == 133) "соединение не вышло (133)" else "связь оборвалась, код $status")
             }
         }
         @SuppressLint("MissingPermission")
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
+            if (g !== gatt) return
             note("mtu $mtu status=$status")
             this@PipHub.mtu = if (status == BluetoothGatt.GATT_SUCCESS && mtu > 23) mtu else 23
             g.discoverServices()
         }
         @SuppressLint("MissingPermission")
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+            if (g !== gatt) return
             note("services status=$status")
             val svc = g.getService(NUS)
-            if (svc == null) { note("нет NUS"); setPhase(Phase.Lost); return }
+            if (svc == null) { fail("нет службы UART"); return }
             rx = svc.getCharacteristic(RX)
             val tx = svc.getCharacteristic(TX)
-            if (rx == null || tx == null) { note("нет RX/TX"); setPhase(Phase.Lost); return }
+            if (rx == null || tx == null) { fail("нет RX/TX"); return }
             g.setCharacteristicNotification(tx, true)
             val d = tx.getDescriptor(CCC)
-            if (d == null) { note("нет CCCD"); setPhase(Phase.Lost); return }
+            if (d == null) { fail("нет CCCD"); return }
             d.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
             val ok = try { g.writeDescriptor(d) } catch (e: SecurityException) { note("cccd ${e.message}"); false }
-            if (!ok) { note("CCCD не записан"); setPhase(Phase.Lost) }
+            if (!ok) fail("CCCD не записан")
         }
         override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) {
+            if (g !== gatt) return
             note("cccd write $status")
-            if (status != BluetoothGatt.GATT_SUCCESS) { setPhase(Phase.Lost); return }
+            if (status != BluetoothGatt.GATT_SUCCESS) { fail("CCCD отклонён"); return }
             ready = true
             setPhase(Phase.Connected)
             enqueue("P1 {\"op\":\"get_state\"}\n")
