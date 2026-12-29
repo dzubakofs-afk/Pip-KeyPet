@@ -147,7 +147,7 @@ details p{margin:8px 0 0}
       <div class="connect">
         <button class="main" id="usb">Подключить по кабелю</button>
         <button id="ble">Без кабеля, по Bluetooth</button>
-        <a class="main" href="https://github.com/dzubakofs-afk/Pip-KeyPet/releases/download/app-1.6.3/pip.apk">Скачать приложение для Android</a>
+        <a class="main" href="https://github.com/dzubakofs-afk/Pip-KeyPet/releases/download/app-1.6.4/pip.apk">Скачать приложение для Android</a>
         <button id="install" hidden>Установить на телефон</button>
         <p class="muted" id="bleHint" hidden></p>
       </div>
@@ -271,11 +271,21 @@ details p{margin:8px 0 0}
             <button class="main" id="flash">Прошить</button>
             <div><div class="bar"><i id="prog"></i></div><p id="flashState" class="muted" style="margin-top:8px">Питомец, настройки и сопряжённый телефон при обновлении сохраняются.</p></div>
           </div>
+          <div class="row" style="margin-top:12px">
+            <label class="lbl" for="rollback">Откатить прошивку</label>
+            <select id="rollback">
+              <option value="">текущая</option>
+              <option value="firmware/rollback-1.6.3.js">1.6.3</option>
+              <option value="firmware/rollback-1.6.1.js">1.6.1</option>
+            </select>
+            <span class="muted">Если новая прошивка не включает экран, выбери прошлую и нажми «Прошить».</span>
+          </div>
           <details class="muted"><summary>Не получается?</summary>
             <p>Брелок не появляется в списке: попробуй другой кабель или другой USB-порт. На Linux один раз выполни
               <code>sudo usermod -aG dialout $USER</code> и перезайди.</p>
             <p>Прошивка не начинается: зажми нижнюю кнопку брелока, коротко нажми верхнюю и отпусти нижнюю. Брелок войдёт
-              в режим прошивки; снова нажми «Прошить».</p></details>
+              в режим прошивки; снова нажми «Прошить».</p>
+            <p>Если брелок не появляется по USB, зажми кнопку BOOT и, не отпуская, воткни кабель.</p></details>
         </div>
       </div>
     </section>
@@ -338,8 +348,19 @@ const FEATS = [
 ];
 if (!('serial' in navigator)) $('nobrowser').hidden = false;
 if (!('bluetooth' in navigator)) $('ble').hidden = true;
-const fw = window.PIP_FIRMWARE;
+let fw = window.PIP_FIRMWARE;
 $('fwinfo').textContent = fw ? `В панели прошивка ${fw.version} от ${fw.built}.` : 'Файл прошивки не найден (docs/firmware/firmware.js).';
+$('rollback').onchange = () => {
+  const src = $('rollback').value;
+  if (!src) { fw = window.PIP_FIRMWARE; $('fwinfo').textContent = `В панели прошивка ${fw.version} от ${fw.built}.`; return; }
+  const s = document.createElement('script');
+  s.src = src;
+  s.onload = () => {
+    fw = window.PIP_ROLLBACK;
+    $('fwinfo').textContent = fw ? `Будет прошита ${fw.version} от ${fw.built}.` : 'Файл отката не найден.';
+  };
+  document.head.appendChild(s);
+};
 
 /* ---------- the link: a USB serial port (Web Serial) or Bluetooth ---------- */
 let port = null, reader = null, ble = null, bleq = Promise.resolve(), alive = 0, cfg = null, holdS = '';
