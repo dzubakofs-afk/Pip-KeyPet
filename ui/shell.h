@@ -27,6 +27,7 @@ void shell_set_click(int on);              /* menu detent click; kept by the hos
 int shell_click(void);
 int app_maze_level(void);                  /* 1..5, the maze's current level (1 when it is closed) */
 bool shell_open(const char *id);                        /* jump straight into an app */
+void shell_release_menu_art(void);                      /* drop honeycomb discs so an app can allocate its canvas */
 
 /* ---------- for the apps ---------- */
 typedef struct {

@@ -399,6 +399,16 @@ _, st = run("0.1:L2 0.3:onotify 0.6:d233,86 0.65:u 0.9:B 1.3:N", 1.7)
 ok &= check("privacy off: no banner, nothing kept", st["screen"] != "banner", st)
 _, st = run("0.05:H1", 33)
 ok &= check("left alone 30 s: the screen sleeps", st["display"] == "0", st)
+for game in ("ball", "xo", "eight", "coin", "dice", "maze", "snake", "mine"):
+    _, st = run(f"0:z15 0.2:o{game}", 17)
+    ok &= check(f"{game} stays awake past the sleep timeout", st["display"] == "1" and st.get("screen") == game, st)
+def qr_dark(events, name):
+    img, st = run(events, 1.4, name)
+    dark = sum(1 for y in range(150, 320, 2) for x in range(150, 320, 2) if img.getpixel((x, y)) < 40)
+    return dark, st
+for style, label in ((0, "honeycomb"), (1, "carousel"), (2, "list"), (3, "ring")):
+    dark, st = qr_dark(f"0.05:H1 0.1:Y{style} 0.3:oqr", f"qr-{label}")
+    ok &= check(f"QR from {label} has dark modules", st.get("screen") == "qr" and dark > 80, {"dark": dark, "screen": st.get("screen")})
 _, st = run("0:z15 0:a0,1,0", 12)
 ok &= check("15 s timeout: at 12 s the screen is dim, still on", st["display"] == "1" and st.get("level") == "25", st)
 _, st = run("0:z15 0:a0,1,0", 16)
