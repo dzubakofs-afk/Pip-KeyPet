@@ -36,8 +36,8 @@ jobs:
         run: cp android/app/build/outputs/apk/release/app-release.apk pip.apk
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: app-1.6.5
-          name: Приложение Пип 1.6.5
+          tag_name: app-1.6.6
+          name: Приложение Пип 1.6.6
           body: |
             Подпись отладочным ключом (alias pip, пароль android). Это не ключ магазина.
             Установка: разрешите неизвестные источники и откройте pip.apk.
