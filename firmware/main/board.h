@@ -15,6 +15,7 @@ void debug_start(void);
 void settings_save(void);       /* power, features, brightness, privacy, phone os into NVS */
 void settings_factory(void);     /* screen and sound settings back to the defaults; the pet and the bonds stay */
 void ble_nus_send(const char *s); /* Nordic UART line to the companion (or Gadgetbridge) */
+void ble_doze(bool asleep); /* slower advertising and a longer connection interval while the screen is dark */
 void piplink_line(const char *line); /* a "P1 {json}" command from that link */
 void piplink_note(const char *mood, const char *react, int bat, int charging); /* snapshot only */
 void piplink_flush(void); /* send a change, from the UI task, not from the sensor task */

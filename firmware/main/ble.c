@@ -101,6 +101,8 @@ static void gb_music(const char *n);
 static void gb_notify_act(uint32_t id, const char *n);
 static void gb_call_act(const char *n);
 static uint16_t pair_conn = BLE_HS_CONN_HANDLE_NONE; /* the connection the numeric comparison is for */
+static volatile bool dozing, doze_dirty;
+static struct ble_npl_callout doze_call;
 
 static void ui(void (*fn)(void *), void *arg) /* run UI code under the LVGL lock */
 {
@@ -1219,6 +1221,7 @@ static int gap_event(struct ble_gap_event *e, void *arg)
     switch (e->type) {
     case BLE_GAP_EVENT_CONNECT:
         if (e->connect.status) { advertise(); break; }
+        if (dozing) doze_dirty = true, ble_npl_callout_reset(&doze_call, ble_npl_time_ms_to_ticks32(200));
         if (e->connect.conn_handle < 8) since[e->connect.conn_handle] = esp_timer_get_time(), kind[e->connect.conn_handle] = 0;
         ble_gattc_read_by_uuid(e->connect.conn_handle, 1, 0xFFFF, BLE_UUID16_DECLARE(0x2A01), on_who_early, NULL);
         if (b.connected || pending != BLE_HS_CONN_HANDLE_NONE) { /* the debug page (it writes to us) or a computer */
@@ -1370,6 +1373,33 @@ static void bt_act(int what)
 }
 
 static bool up, quiet; /* the host started; asleep in energy saving: off the air */
+static void doze_apply(struct ble_npl_event *ev)
+{
+    (void)ev;
+    if (!up || quiet) return;
+    if (ble_gap_adv_active()) ble_gap_adv_stop();
+    advertise();
+    const uint16_t cs[] = {b.conn, host_conn};
+    for (unsigned i = 0; i < sizeof cs / sizeof cs[0]; i++) {
+        if (cs[i] == BLE_HS_CONN_HANDLE_NONE) continue;
+        struct ble_gap_upd_params u = {
+            .itvl_min = dozing ? 160 : 24, /* 1.25 ms units: 200 ms asleep, 30 ms awake */
+            .itvl_max = dozing ? 240 : 40,
+            .latency = dozing ? 4 : 0,
+            .supervision_timeout = 600,
+        };
+        ble_gap_update_params(cs[i], &u);
+    }
+    doze_dirty = false;
+}
+
+void ble_doze(bool asleep)
+{
+    if (dozing == asleep && !doze_dirty) return;
+    dozing = asleep;
+    doze_dirty = true;
+    if (up) ble_npl_callout_reset(&doze_call, 0);
+}
 
 void ble_quiet(bool q)
 {
@@ -1408,6 +1438,10 @@ static void advertise(void)
     }
     if (ble_gap_adv_active()) return;
     struct ble_gap_adv_params p = {.conn_mode = BLE_GAP_CONN_MODE_UND, .disc_mode = BLE_GAP_DISC_MODE_GEN};
+    if (dozing) { /* 0.625 ms units: about 0.8 .. 1.2 s, still findable, far fewer radio wakes */
+        p.itvl_min = 1280;
+        p.itvl_max = 1920;
+    }
     int rc = ble_gap_adv_start(b.own_addr, NULL, BLE_HS_FOREVER, &p, gap_event, NULL);
     if (rc) ESP_LOGW(TAG, "advertising failed: %d", rc);
 }
@@ -1477,6 +1511,7 @@ void ble_start(void)
     ble_npl_callout_init(&claim, nimble_port_get_dflt_eventq(), claim_phone, NULL);
     ble_npl_callout_init(&key_up, nimble_port_get_dflt_eventq(), key_release_cb, NULL);
     ble_npl_callout_init(&nus_tx_callout, nimble_port_get_dflt_eventq(), nus_drain, NULL);
+    ble_npl_callout_init(&doze_call, nimble_port_get_dflt_eventq(), doze_apply, NULL);
     nus_tx_ready = true;
     cmd_q = xQueueCreate(6, sizeof(char *));
     xTaskCreate(cmd_worker, "blecmd", 8192, NULL, 5, &cmd_task);

@@ -263,6 +263,12 @@ static void i2c_scan(i2c_master_bus_handle_t bus)
         if (i2c_master_probe(bus, a, 20) == ESP_OK) ESP_LOGI(TAG, "i2c device at 0x%02X", a);
 }
 
+static void qmi_doze(bool asleep) /* gyro off and a slow accel while the screen is dark; raise still moves the accel */
+{
+    if (asleep) qmi_write(QMI_CTRL7, 0x01), qmi_write(QMI_CTRL2, 0x18); /* accel only, about 28 Hz */
+    else qmi_write(QMI_CTRL2, 0x16), qmi_write(QMI_CTRL3, 0x56), qmi_write(QMI_CTRL7, 0x03);
+}
+
 static bool qmi_init(i2c_master_bus_handle_t bus)
 {
     for (uint8_t addr = 0x6B; addr >= 0x6A; addr--) {
@@ -458,7 +464,7 @@ static void sensors_task(void *arg)
     int64_t last = esp_timer_get_time(), last_log = last, last_save = last;
     float mic_peak = 0;
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(20));
+        vTaskDelay(pdMS_TO_TICKS(panel_want ? 20 : 80)); /* dark: fewer wakes; raise and face-down still seen */
         int64_t now = esp_timer_get_time();
         float dt = (now - last) / 1e6f, a[3], g[3];
         last = now;
@@ -517,11 +523,15 @@ static void sensors_task(void *arg)
             }
         }
         if (quiet != ble_off) ble_off = quiet, ble_quiet(quiet);
-        if (lit_held != (panel_want > 0)) lit_held = panel_want > 0, pm_lit(lit_held);
+        if (lit_held != (panel_want > 0)) {
+            lit_held = panel_want > 0, pm_lit(lit_held);
+            if (imu) qmi_doze(!lit_held);
+            ble_doze(!lit_held);
+        }
         lit += panel_want > 0, ticks++;
         if (now - last_batlog > 60000000) last_batlog = now, batlog_put(lit * 100 / ticks), lit = ticks = 0;
 
-        if (now - last_log > 5000000) {
+        if (now - last_log > (panel_want ? 5000000 : 30000000)) {
             last_log = now;
             char note[96]; /* the developer HUD's last line: what only the board knows */
             snprintf(note, sizeof note, "озу %u К · psram %.1f М · лицо %.0f мс", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
@@ -796,7 +806,7 @@ static void lvgl_task(void *arg)
         ui_unlock();
         piplink_flush();
         /* Pip's tick asks every 4 ms; dark, nothing is drawn, so 20 times a second lets the chip sleep between */
-        uint32_t cap = panel_lit ? 10 : 50;
+        uint32_t cap = panel_lit ? 10 : 100; /* dark: touch and buttons still polled, fewer redraws */
         if (!panel_lit) wait = cap;
         vTaskDelay(pdMS_TO_TICKS(wait < 1 ? 1 : wait > cap ? cap : wait));
     }
