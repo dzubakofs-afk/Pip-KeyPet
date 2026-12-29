@@ -16,6 +16,7 @@
 #include "esp_task_wdt.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
 #include "freertos/semphr.h"
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -628,7 +629,7 @@ static void audio_task(void *arg)
     esp_codec_dev_sample_info_t fs = {.sample_rate = AUDIO_RATE, .channel = 1, .bits_per_sample = 16};
     esp_codec_dev_open(spk, &fs);
     esp_codec_dev_set_out_vol(spk, 70);
-    if (xTaskCreate(mic_task, "mic", 3072, NULL, 4, NULL) != pdPASS) ESP_LOGE(TAG, "task FAILED: mic"); /* after the speaker: it set up the I2S both share */
+    if (xTaskCreateWithCaps(mic_task, "mic", 3072, NULL, 4, NULL, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) ESP_LOGE(TAG, "task FAILED: mic"); /* stack in PSRAM: this task never writes flash */
     static int16_t buf[256];
     bool open = true;
     for (;;) {
@@ -883,7 +884,7 @@ static lv_display_t *display_start(void)
     lv_indev_t *indev = lv_indev_create();
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev, touch_read);
-    if (xTaskCreatePinnedToCore(panel_task, "panel", 4096, NULL, 7, NULL, 0) != pdPASS) ESP_LOGE(TAG, "task FAILED: panel");
+    if (xTaskCreatePinnedToCoreWithCaps(panel_task, "panel", 4096, NULL, 7, NULL, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) ESP_LOGE(TAG, "task FAILED: panel");
     return disp;
 }
 
@@ -973,9 +974,9 @@ void app_main(void)
 
     face_done = xSemaphoreCreateBinary();
     /* on the core LVGL is not pinned to; same priority so it gets the CPU as soon as a band is ready */
-    if (xTaskCreatePinnedToCore(face_worker_task, "face", 6144, NULL, 6, &face_worker, 1) != pdPASS) ESP_LOGE(TAG, "task FAILED: face");
+    if (xTaskCreatePinnedToCoreWithCaps(face_worker_task, "face", 6144, NULL, 6, &face_worker, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) ESP_LOGE(TAG, "task FAILED: face");
     face_parallel = face_two_cores;
-    if (xTaskCreatePinnedToCore(face_master_task, "face bg", 6144, NULL, 4, &face_master, 0) != pdPASS) ESP_LOGE(TAG, "task FAILED: face bg");
+    if (xTaskCreatePinnedToCoreWithCaps(face_master_task, "face bg", 6144, NULL, 4, &face_master, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) ESP_LOGE(TAG, "task FAILED: face bg");
     face_start = face_start_bg;
     lv_display_t *disp = display_start();
     brightness(bright);
@@ -1011,13 +1012,13 @@ void app_main(void)
        owned the internal heap and the first frame after wake rebooted the chip. */
     {
         TaskHandle_t lvgl = NULL;
-        if (xTaskCreatePinnedToCore(lvgl_task, "lvgl", 16384, NULL, 6, &lvgl, 0) != pdPASS) ESP_LOGE(TAG, "task FAILED: lvgl"); /* 10240 overflowed opening Часы/Пип/QR from the honeycomb */
+        if (xTaskCreatePinnedToCore(lvgl_task, "lvgl", 12288, NULL, 6, &lvgl, 0) != pdPASS) ESP_LOGE(TAG, "task FAILED: lvgl"); /* 10240 overflowed; 16384 left 11 KB unused on the board */
         pip_lvgl_task(lvgl);
     }
 
     voice_init(AUDIO_RATE);
     if (xTaskCreate(sensors_task, "sensors", 6144, NULL, 5, NULL) != pdPASS) ESP_LOGE(TAG, "task FAILED: sensors");
-    if (xTaskCreate(audio_task, "audio", 4096, NULL, 6, NULL) != pdPASS) ESP_LOGE(TAG, "task FAILED: audio");
+    if (xTaskCreateWithCaps(audio_task, "audio", 4096, NULL, 6, NULL, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) ESP_LOGE(TAG, "task FAILED: audio");
     debug_start();
     crash_stage("face");
     if (xTaskCreate(ble_later, "blelate", 4096, NULL, 3, NULL) != pdPASS) {
@@ -1047,8 +1048,16 @@ static void ble_later(void *arg)
     ble_start();
     vTaskDelay(pdMS_TO_TICKS(8000));
     crash_stage("run");
-    ESP_LOGI(TAG, "BLE stacks: nimble %u blecmd %u",
-             (unsigned)uxTaskGetStackHighWaterMark(xTaskGetHandle("nimble_host")),
-             (unsigned)uxTaskGetStackHighWaterMark(xTaskGetHandle("blecmd")));
+    {
+        static const char *const names[] = {"face", "face bg", "panel", "lvgl", "sensors", "audio", "mic", "debug", "nimble_host", "blecmd"};
+        ESP_LOGI(TAG, "BLE up: internal %u largest %u dma %u",
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA));
+        for (unsigned i = 0; i < sizeof names / sizeof names[0]; i++) {
+            TaskHandle_t h = xTaskGetHandle(names[i]);
+            ESP_LOGI(TAG, "stack %s %u", names[i], h ? (unsigned)uxTaskGetStackHighWaterMark(h) * sizeof(StackType_t) : 0);
+        }
+    }
     vTaskDelete(NULL);
 }
