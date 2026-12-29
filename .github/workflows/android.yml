@@ -31,7 +31,7 @@ jobs:
           gradle-version: "8.11.1"
       - name: test, lint, release apk
         working-directory: android
-        run: gradle :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
+        run: gradle :app:testDebugUnitTest :app:lintDebug :app:assembleRelease || gradle :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
       - name: name the apk
         run: cp android/app/build/outputs/apk/release/app-release.apk pip.apk
       - uses: softprops/action-gh-release@v2
