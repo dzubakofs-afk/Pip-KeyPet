@@ -29,7 +29,7 @@ static void fill(pip_dev_t *d)
     const esp_app_desc_t *app = esp_app_get_description();
     pip_dev_init(d);
     pip_get_info(&in);
-    d->bright = settings_brightness();
+    /* bright is filled after the display level, below */
     d->power = pip_power_after();
     d->theme = theme_index();
     d->menu = shell_menu_pick();
@@ -38,6 +38,10 @@ static void fill(pip_dev_t *d)
     d->chime = charge_enabled();
     d->privacy = phone_privacy();
     d->vol = (int)(voice_volume() * 100.0f + 0.5f);
+    d->mute = voice_muted() ? 1 : 0;
+    d->steps = in.steps;
+    d->up = (int)(esp_timer_get_time() / 1000000);
+    d->bright = settings_brightness(); /* the knob; the event reports the dimmed panel */
     d->click = shell_click();
     d->snake = snake_best();
     d->mine = mine_best();
@@ -50,7 +54,7 @@ static void fill(pip_dev_t *d)
     snprintf(d->react, sizeof d->react, "%s", in.reaction ? in.reaction : "");
     memset(d->fw, 0, sizeof d->fw);
     if (app && app->version[0]) memcpy(d->fw, app->version, sizeof d->fw - 1);
-    else memcpy(d->fw, "1.6.8", 5);
+    else memcpy(d->fw, "1.6.9", 5);
     memset(d->crash, 0, sizeof d->crash);
     if (pip_crash_text()) memcpy(d->crash, pip_crash_text(), sizeof d->crash - 1);
     if (weather_has() && weather_get() && weather_get()->loc[0]) {
@@ -61,16 +65,18 @@ static void fill(pip_dev_t *d)
 
 static void push(const pip_dev_t *d)
 {
+    /* RAM only. Theme and menu rebuild LVGL, and shell_choose_menu used to call settings_save:
+       nvs_commit held the UI lock for seconds, and the delayed nvslag commit never got a quiet gap. */
     settings_bright(d->bright);
     pip_power(d->power);
     pip_eco(d->eco);
     charge_set_enabled(d->chime);
-    shell_set_theme(d->theme);
-    shell_choose_menu(d->menu);
     phone_set_privacy(d->privacy);
     voice_set_volume(d->vol / 100.0f);
+    voice_set_mute(d->mute);
     shell_set_click(d->click);
-    settings_save_later(); /* NVS disables the cache; commit after the last change, not under the finger */
+    settings_ui_later(d->theme, d->menu);
+    settings_save_later();
 }
 
 static void send_state(const pip_dev_t *d)
@@ -98,11 +104,21 @@ void piplink_line(const char *line)
     int pr = pipproto_parse(line, &c);
     if (pr == 0) return;
     if (pr < 0) { ack("?", 0); return; }
+    if (!strcmp(c.op, "set") || !strcmp(c.op, "reset")) {
+        /* No LVGL lock: brightness and the other knobs are RAM. The glass catches up on the LVGL task. */
+        fill(&d);
+        if (!pip_dev_apply(&d, &c)) { ack(c.op, 0); return; }
+        push(&d);
+        ESP_LOGI("p1", "applied %s in %u us", c.op, (unsigned)(esp_timer_get_time() - t0));
+        ack(c.op, 1);
+        return;
+    }
+    int64_t lock_at = esp_timer_get_time();
     ui_lock();
+    ESP_LOGI("p1", "lock %s in %u us", c.op, (unsigned)(esp_timer_get_time() - lock_at));
     fill(&d);
     if (!pip_dev_apply(&d, &c)) { ui_unlock(); ack(c.op, 0); return; }
-    if (!strcmp(c.op, "set") || !strcmp(c.op, "reset")) push(&d);
-    else if (!strcmp(c.op, "find")) voice_say(VOICE_POKE), pip_react(pip_find_mood("happy"), 2.0f, "found");
+    if (!strcmp(c.op, "find")) voice_say(VOICE_POKE), pip_react(pip_find_mood("happy"), 2.0f, "found");
     else if (!strcmp(c.op, "pet")) pip_meet();
     else if (!strcmp(c.op, "open") && c.id[0]) shell_open(c.id);
     else if (!strcmp(c.op, "weather")) {
@@ -134,6 +150,7 @@ void piplink_line(const char *line)
 
 static char note_mood[24], sent_mood[24];
 static int note_bat = -2, note_chg, sent_bat = -2, sent_chg = -1;
+static int sent_vol = -1, sent_bri = -1, sent_mute = -1;
 
 void piplink_note(const char *mood, const char *react, int bat, int chg)
 {
@@ -157,5 +174,18 @@ void piplink_flush(void)
         sent_chg = note_chg;
         snprintf(buf, sizeof buf, "{\"v\":1,\"t\":\"event\",\"kind\":\"bat\",\"bat\":%d,\"chg\":%d}\n", sent_bat, sent_chg);
         ble_nus_send(buf);
+    }
+    {
+        int vol = (int)(voice_volume() * 100.0f + 0.5f);
+        int bri = settings_brightness() * pip_display_level() / 100;
+        int mute = voice_muted() ? 1 : 0;
+        if (vol != sent_vol || bri != sent_bri || mute != sent_mute) {
+            sent_vol = vol;
+            sent_bri = bri;
+            sent_mute = mute;
+            snprintf(buf, sizeof buf, "{\"v\":1,\"t\":\"event\",\"kind\":\"levels\",\"vol\":%d,\"bri\":%d,\"mute\":%d}\n", vol, bri, mute);
+            ble_nus_send(buf);
+            ESP_LOGI("p1", "event vol %d bri %d mute %d", vol, bri, mute);
+        }
     }
 }

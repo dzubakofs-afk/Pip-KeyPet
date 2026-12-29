@@ -149,6 +149,7 @@ void settings_save(void)
     nvs_set_u8(h, "chime", charge_enabled() ? 1 : 0);
     nvs_set_i8(h, "menu", (int8_t)shell_menu_pick());
     nvs_set_u8(h, "vol", (uint8_t)(voice_volume() * 100.0f + 0.5f));
+    nvs_set_u8(h, "mute", voice_muted() ? 1 : 0);
     nvs_set_u8(h, "click", (uint8_t)shell_click());
     nvs_set_i16(h, "snake", (int16_t)snake_best());
     nvs_set_i16(h, "mine", (int16_t)mine_best());
@@ -160,20 +161,39 @@ void settings_save(void)
     int64_t t0 = esp_timer_get_time();
     nvs_commit(h);
     nvs_close(h);
-    ESP_LOGI(TAG, "nvs commit %u us", (unsigned)(esp_timer_get_time() - t0));
+    ESP_LOGI(TAG, "nvs commit %u us, keys 16", (unsigned)(esp_timer_get_time() - t0));
 }
 
 static volatile int64_t settings_dirty_at;
 void settings_save_later(void) { settings_dirty_at = esp_timer_get_time(); }
 
+static volatile int pending_theme = -1;
+static volatile int pending_menu = -2;
+void settings_ui_later(int theme, int menu)
+{
+    if (theme >= 0) pending_theme = theme;
+    if (menu >= 0) pending_menu = menu;
+}
+
+void settings_ui_apply(void)
+{
+    int theme = pending_theme, menu = pending_menu;
+    pending_theme = -1;
+    pending_menu = -2;
+    if (theme >= 0 && theme != theme_index()) shell_set_theme(theme);
+    if (menu >= 0 && menu != shell_menu_pick()) shell_choose_menu(menu);
+}
+
 static void settings_flush_task(void *arg)
 {
     (void)arg;
+    ESP_LOGI(TAG, "nvslag ready");
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(200));
         int64_t at = settings_dirty_at;
         if (at && esp_timer_get_time() - at > 2000000) {
             settings_dirty_at = 0;
+            ESP_LOGI(TAG, "nvslag commit");
             settings_save();
         }
     }
@@ -209,6 +229,10 @@ static void settings_load(void)
             {
                 uint8_t vol = 70, click = 1;
                 if (nvs_get_u8(h, "vol", &vol) == ESP_OK) voice_set_volume(vol / 100.0f);
+                {
+                    uint8_t mute = 0;
+                    if (nvs_get_u8(h, "mute", &mute) == ESP_OK) voice_set_mute(mute != 0);
+                }
                 if (nvs_get_u8(h, "click", &click) == ESP_OK) shell_set_click(click);
             }
             {
@@ -833,6 +857,7 @@ static void lvgl_task(void *arg)
             int pwr = 0;
             if (now - pmu_at > 20000) pmu_at = now, pwr = pmu_pwr_pressed();
             ui_lock();
+            settings_ui_apply();
             if (boot_was && !boot) shell_button(PIP_BTN_BOOT);
             if (!boot_was && boot) shell_button_up(PIP_BTN_BOOT);
             if (pwr) shell_button(PIP_BTN_PWR);
@@ -1009,7 +1034,7 @@ void app_main(void)
     os_load();
     settings_load();
     charge_on_save(settings_save);
-    shell_on_menu(settings_save);
+    shell_on_menu(settings_save_later);
     snake_on_best(kept_score);
     mine_on_best(kept_score);
     tetris_on_best(kept_score);

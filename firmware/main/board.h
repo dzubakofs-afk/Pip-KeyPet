@@ -7,6 +7,7 @@ void ui_unlock(void);
 extern int tz_min;    /* local time zone, minutes east of UTC; the iPhone sets it */
 
 void settings_save_later(void);
+void settings_ui_later(int theme, int menu); /* restyle on the LVGL task, not on the Bluetooth command task */
 void ble_start(void); /* the iPhone link: ANCS notifications and calls, AMS music, CTS time */
 void ble_hold(int err); /* Bluetooth stays off; the screen shows the error */
 void ble_quiet(bool quiet); /* every link down and no advertising (saving energy while asleep); false: back on air */

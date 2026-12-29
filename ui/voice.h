@@ -31,8 +31,10 @@ void voice_clip(const int16_t *pcm, int n, float gain); /* mixed under the voice
 void voice_clip_alert(const int16_t *pcm, int n, float gain); /* the charge chime: not silenced by a low cell */
 void voice_force_battery(int pct); /* tests: -2 asks the shell, else this percent */
 void voice_force_charging(int on); /* tests: -1 asks the shell, else 0 or 1 */
-void voice_set_volume(float v);  /* 0 = mute .. 1 */
-float voice_volume(void);
+void voice_set_volume(float v);  /* 0..1, the level kept while muted */
+float voice_volume(void);        /* the level, even while muted */
+void voice_set_mute(bool on);    /* mute keeps the level and restores it */
+bool voice_muted(void);
 bool voice_busy(void);
 /* Fill n mono 16-bit samples (silence when idle); returns true if anything was audible. */
 bool voice_render(int16_t *out, int n);

@@ -748,7 +748,7 @@ static void care_fill(lv_timer_t *t)
 
 static void care_sound_cells(void) /* the speaker always, its waves only when the sound is on */
 {
-    for (int k = 60 + care.nbody; k < 60 + care.nsound; k++) th_cell_set(care.grid, &care.tc[k], voice_volume() > 0 ? th->text : TH_NONE);
+    for (int k = 60 + care.nbody; k < 60 + care.nsound; k++) th_cell_set(care.grid, &care.tc[k], voice_muted() ? TH_NONE : th->text);
 }
 
 static void care_tick(lv_timer_t *t)
@@ -785,14 +785,14 @@ static void care_chime(lv_event_t *e)
 static void care_sound(lv_event_t *e)
 {
     lv_obj_t *b = lv_event_get_target(e);
-    voice_set_volume(voice_volume() > 0 ? 0 : 0.8f);
+    voice_set_mute(!voice_muted());
     if (TH_TERMINAL) {
         care_sound_cells();
-        if (voice_volume() > 0) voice_say(VOICE_HAPPY);
+        if (!voice_muted()) voice_say(VOICE_HAPPY);
         return;
     }
-    lv_label_set_text(lv_obj_get_child(b, 0), voice_volume() > 0 ? LV_SYMBOL_AUDIO : LV_SYMBOL_CLOSE);
-    if (voice_volume() > 0) voice_say(VOICE_HAPPY);
+    lv_label_set_text(lv_obj_get_child(b, 0), voice_muted() ? LV_SYMBOL_CLOSE : LV_SYMBOL_AUDIO);
+    if (!voice_muted()) voice_say(VOICE_HAPPY);
 }
 
 static void care_feed(lv_event_t *e) { (void)e; pip_action(PIP_ACT_FEED); shell_home(); }
@@ -859,7 +859,7 @@ static void care_open(lv_obj_t *scr)
     lv_obj_align(row, LV_ALIGN_TOP_MID, 0, 340);
     th_button(row, "Кормить", true, care_feed);
     th_button(row, "Играть", false, care_play);
-    th_button(row, voice_volume() > 0 ? LV_SYMBOL_AUDIO : LV_SYMBOL_CLOSE, false, care_sound);
+    th_button(row, voice_muted() ? LV_SYMBOL_CLOSE : LV_SYMBOL_AUDIO, false, care_sound);
     chime_lbl = th_text(scr, th->small, th->dim, charge_enabled() ? "зарядка: звук" : "зарядка: тихо");
     lv_obj_align(chime_lbl, LV_ALIGN_TOP_MID, 0, 408);
     lv_obj_add_flag(chime_lbl, LV_OBJ_FLAG_CLICKABLE);
