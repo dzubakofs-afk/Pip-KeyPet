@@ -45,9 +45,15 @@ int main(void)
     if (play > 12000) { fprintf(stderr, "too loud %d\n", play); return 1; }
     while (voice_busy()) { int16_t b[400]; voice_render(b, 400); }
     voice_set_volume(0.8f);
-    voice_force_battery(12); /* a low cell, on the charger: the clip still plays, the voice does not */
+    voice_force_battery(12); /* a low cell, not charging: speech stays quiet, the clip still plays */
+    voice_force_charging(0);
     voice_say(VOICE_HAPPY);
     if (voice_busy()) { fprintf(stderr, "voice under 20%%\n"); return 1; }
+    voice_force_charging(1); /* on the charger the same low cell may speak */
+    voice_say(VOICE_HAPPY);
+    if (!voice_busy()) { fprintf(stderr, "voice muted while charging\n"); return 1; }
+    while (voice_busy()) { int16_t b[400]; voice_render(b, 400); }
+    voice_force_charging(0);
     charge_plugged(false, 60000);
     charge_plugged(true, 61000);
     if (peak() < 800) { fprintf(stderr, "low cell plug silent\n"); return 1; }

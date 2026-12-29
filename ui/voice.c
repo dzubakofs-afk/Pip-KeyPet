@@ -124,16 +124,20 @@ static void compose(phrase_t *p, int sound)
 
 void voice_init(int rate) { v.rate = rate; v.i = v.cur.n = 0; v.rng = 0x1234567u; v.noise = 99; v.clip = NULL; v.clip_i = v.clip_n = 0; }
 static int forced_bat = -2; /* tests override the shell */
+static int forced_chg = -1;
 void voice_force_battery(int pct) { forced_bat = pct; }
+void voice_force_charging(int on) { forced_chg = on; }
 __attribute__((weak)) int shell_battery_level(bool *charging)
 {
     if (charging) *charging = false;
     return -1; /* unknown: do not mute. The firmware's shell.c replaces this. */
 }
-static int voice_low_bat(void) /* under 20% the speaker stays quiet, charging or not */
+static int voice_low_bat(void) /* speech stays quiet under 20% only while he is not on the charger */
 {
-    int pct = forced_bat > -2 ? forced_bat : shell_battery_level(NULL);
-    return pct >= 0 && pct < 20;
+    bool ch = false;
+    int pct = forced_bat > -2 ? forced_bat : shell_battery_level(&ch);
+    if (forced_chg >= 0) ch = forced_chg != 0;
+    return pct >= 0 && pct < 20 && !ch;
 }
 void voice_say(int sound)
 {
@@ -149,8 +153,7 @@ static void voice_clip_play(const int16_t *pcm, int n, float gain)
 }
 void voice_clip(const int16_t *pcm, int n, float gain)
 {
-    if (voice_low_bat()) return;
-    voice_clip_play(pcm, n, gain);
+    voice_clip_play(pcm, n, gain); /* clips are not the spoken voice: a low cell does not silence them */
 }
 void voice_clip_alert(const int16_t *pcm, int n, float gain) { voice_clip_play(pcm, n, gain); }
 void voice_set_volume(float vol) { v.volume = vol < 0 ? 0 : vol > 1 ? 1 : vol; }

@@ -523,6 +523,10 @@ def loudness(events, secs, windows):
     return [(sum(x * x for x in d[int(a * 16000):int(b * 16000)]) / max(1, int((b - a) * 16000))) ** .5 for a, b in windows]
 quiet, poked = loudness("0.5:d233,233 0.55:u", 1.0, [(0, .45), (.5, .8)])
 ok &= check("silent at rest, a poke says eep", quiet < 50 and poked > 1000, (quiet, poked))
+low = loudness("0.05:J12 0.4:d233,233 0.45:u", 1.0, [(0.4, 0.8)])[0]
+charged = loudness("0.05:J12+ 0.4:d233,233 0.45:u", 1.0, [(0.4, 0.8)])[0]
+ok &= check("under 20% and not charging he stays quiet", low < 50, low)
+ok &= check("under 20% on the charger a poke still speaks", charged > 1000, charged)
 rings = loudness("0.01:H0 0.2:otimer 0.4:d62,320 0.5:m85,350 0.6:m100,372 0.7:u 0.9:d179,325 0.95:u", 63, [(61.0, 62.5)])[0]
 ok &= check("the timer sings when it rings", rings > 1000, rings)
 ticks = loudness("0.1:H3 0.2:P 0.6:d233,330 0.63:m233,280 0.66:m233,230 0.69:m233,180 0.7:u", 2.0, [(0.3, 0.55), (0.6, 1.4)])
