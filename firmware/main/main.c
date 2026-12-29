@@ -998,6 +998,9 @@ void app_main(void)
     shell_button(PIP_BTN_PWR); /* into the menu */
 #endif
     ui_unlock();
+    /* Bluetooth first: the controller and the NimBLE host need a contiguous internal block.
+       Starting them after the LVGL, sensor and audio stacks left the host task uncreated. */
+    ble_start();
     {
         TaskHandle_t lvgl;
         xTaskCreatePinnedToCore(lvgl_task, "lvgl", 16384, NULL, 6, &lvgl, 0); /* 10240 overflowed opening Часы/Пип/QR from the honeycomb */
@@ -1007,6 +1010,5 @@ void app_main(void)
     voice_init(AUDIO_RATE);
     xTaskCreate(sensors_task, "sensors", 6144, NULL, 5, NULL);
     xTaskCreate(audio_task, "audio", 4096, NULL, 6, NULL);
-    ble_start();
     debug_start();
 }

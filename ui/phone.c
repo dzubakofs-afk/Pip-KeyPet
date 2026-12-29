@@ -1403,7 +1403,12 @@ static void bt_update(lv_timer_t *t)
     else
         snprintf(i, sizeof i, "новым нет · эфир %s · связок %d", s.radio ? "да" : "нет", s.bonds);
     lv_label_set_text(bt.info, th_label(i));
-    if (bt.addr) lv_label_set_text(bt.addr, s.addr[0] ? s.addr : "--");
+    if (bt.addr) {
+        char a[24];
+        if (s.ble_err) snprintf(a, sizeof a, "BLE ошибка %d", s.ble_err);
+        else snprintf(a, sizeof a, "%s", s.addr[0] ? s.addr : "нет адреса");
+        lv_label_set_text(bt.addr, a);
+    }
     if (bt.forget_at && lv_tick_elaps(bt.forget_at) > 3000)
         bt.forget_at = 0, lv_label_set_text(lv_obj_get_child(bt.forget, 0), th_label("забыть всё"));
 }

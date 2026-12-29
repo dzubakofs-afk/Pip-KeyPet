@@ -12,7 +12,7 @@ android {
         applicationId = "pet.keypip"
         minSdk = 26
         targetSdk = 34
-        versionCode = 11
+        versionCode = 12
         versionName = "1.5.2"
     }
     signingConfigs {
