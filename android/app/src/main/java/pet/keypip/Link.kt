@@ -76,6 +76,7 @@ class PipHub(private val app: Context) : PipLink {
     private val seen = LinkedHashMap<String, Seen>()
     private var scanCb: ScanCallback? = null
     private var bondReg = false
+    private var refreshed = false
 
     private val bondRx = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
@@ -120,13 +121,7 @@ class PipHub(private val app: Context) : PipLink {
         if (Build.VERSION.SDK_INT < 31 && !locationOn()) {
             setPhase(Phase.NeedLocation); note("на этой версии Android поиск требует включённую геолокацию"); return
         }
-        val known = knownDevices(mgr, adapter)
-        if (known.isNotEmpty()) {
-            note("уже известен ${known.first().address}, соединяюсь без поиска")
-            connect(known.first().address)
-            return
-        }
-        scan(adapter)
+        scan(adapter) /* the saved address is used only after the scan sees it */
     }
 
     override fun connect(address: String) {
@@ -135,6 +130,7 @@ class PipHub(private val app: Context) : PipLink {
         prefs.edit().putString("mac", address).putBoolean("demo", false).apply()
         demo = null
         retries = 0
+        refreshed = false
         openGatt(adapter.getRemoteDevice(address), false)
     }
 
@@ -166,24 +162,19 @@ class PipHub(private val app: Context) : PipLink {
                 seen[row.address] = row
                 found = seen.values.toList()
                 phaseHeard(phase)
+                val saved = prefs.getString("mac", null)
+                if (pip && savedAddressConfirmed(saved, seen.keys) && phase == Phase.Searching) {
+                    note("сохранённый адрес совпал со сканом ${row.address}")
+                    connect(row.address)
+                } else if (saved != null && pip && !saved.equals(row.address, true)) {
+                    note("сохранённый адрес $saved не тот, скан видит ${row.address}")
+                }
             }
             override fun onScanFailed(errorCode: Int) { note("scan failed $errorCode"); setPhase(Phase.Lost) }
         }
         scanCb = cb
         try { adapter.bluetoothLeScanner?.startScan(null, settings, cb) ?: run { setPhase(Phase.Off); return } }
         catch (e: SecurityException) { note("scan ${e.message}"); setPhase(Phase.NeedPermission) }
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun knownDevices(mgr: BluetoothManager, adapter: BluetoothAdapter): List<BluetoothDevice> {
-        val out = LinkedHashMap<String, BluetoothDevice>()
-        try {
-            adapter.bondedDevices?.forEach { if (isPipName(it.name)) out[it.address] = it }
-            mgr.getConnectedDevices(BluetoothProfile.GATT)?.forEach { if (isPipName(it.name)) out[it.address] = it }
-        } catch (e: SecurityException) { note("bonded ${e.message}") }
-        val mac = prefs.getString("mac", null)
-        if (mac != null && out.isEmpty()) return listOf(adapter.getRemoteDevice(mac))
-        return out.values.toList()
     }
 
     @SuppressLint("MissingPermission")
@@ -241,8 +232,29 @@ class PipHub(private val app: Context) : PipLink {
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
             if (g !== gatt) return
             note("services status=$status")
+            val ids = g.services.joinToString(" ") { it.uuid.toString() }
+            note("службы: $ids")
             val svc = g.getService(NUS)
-            if (svc == null) { fail("нет службы UART"); return }
+            when (uartStep(svc != null, refreshed)) {
+                UartStep.Refresh -> {
+                    refreshed = true
+                    note("UART нет, сбрасываю кэш служб и читаю снова")
+                    refreshGatt(g)
+                    Handler(Looper.getMainLooper()).postDelayed({
+                        if (g === gatt) try { g.discoverServices() } catch (e: SecurityException) { note("discover ${e.message}") }
+                    }, 700)
+                    return
+                }
+                UartStep.Stop -> {
+                    fail("нет службы UART. Найдены: ${ids.ifBlank { "ничего" }}")
+                    return
+                }
+                UartStep.Ready -> {}
+            }
+            if (g.device.bondState == BluetoothDevice.BOND_NONE) {
+                note("прошу сопряжение")
+                try { g.device.createBond() } catch (e: SecurityException) { note("bond ${e.message}") }
+            }
             rx = svc.getCharacteristic(RX)
             val tx = svc.getCharacteristic(TX)
             if (rx == null || tx == null) { fail("нет RX/TX"); return }
@@ -374,4 +386,11 @@ class PipHub(private val app: Context) : PipLink {
     }
 
     private fun ensureNl(s: String) = if (s.endsWith("\n")) s else "$s\n"
+
+    private fun refreshGatt(g: BluetoothGatt) {
+        try {
+            val m = g.javaClass.getMethod("refresh")
+            note("refresh ${m.invoke(g)}")
+        } catch (e: Exception) { note("refresh ${e.message}") }
+    }
 }
