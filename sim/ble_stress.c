@@ -57,7 +57,7 @@ int main(void)
     pip_dev_t d;
     char js[900], wire[1200], line[960];
     pip_dev_init(&d);
-    snprintf(d.fw, sizeof d.fw, "1.6.3");
+    snprintf(d.fw, sizeof d.fw, "1.6.4");
     snprintf(d.mood, sizeof d.mood, "content");
     int n = pip_dev_json(&d, js, sizeof js);
     expect(n > 40 && n < 800, "state json fits");

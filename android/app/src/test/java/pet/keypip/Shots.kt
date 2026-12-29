@@ -8,7 +8,7 @@ import org.junit.Test
 class Shots {
     @get:Rule val paparazzi = Paparazzi(deviceConfig = DeviceConfig.PIXEL_5)
 
-    private val live = PipState(mood = "happy", bat = 82, chg = true, loc = "Алматы", snake = 12, mine = 40, maze = 2, heap = 90000, crash = "питание", fw = "1.6.3")
+    private val live = PipState(mood = "happy", bat = 82, chg = true, loc = "Алматы", snake = 12, mine = 40, maze = 2, heap = 90000, crash = "питание", fw = "1.6.4")
 
     @Test fun pairingSearching() = snap { PairScreen(Phase.Searching, listOf(Seen("Pip", "AA:BB", -48)), "scan AA:BB rssi=-48 name=Pip", {}, {}, {}) }
     @Test fun pairingOff() = snap { PairScreen(Phase.Off, emptyList(), "bluetooth выключен", {}, {}, {}) }

@@ -605,8 +605,7 @@ static void nus_drain(struct ble_npl_event *ev)
         char line[NUS_CAP];
         int off;
         portENTER_CRITICAL(&nus_mux);
-        if (!nus_n) { portEXIT_CRITICAL(&nus_mux); return; }
-        if (!nus_slot) return;
+        if (!nus_n || !nus_slot) { portEXIT_CRITICAL(&nus_mux); return; }
         memcpy(line, nus_slot[nus_r], NUS_CAP);
         off = nus_off;
         portEXIT_CRITICAL(&nus_mux);
@@ -649,10 +648,9 @@ static void nus_drain(struct ble_npl_event *ev)
 
 static void gb_send(const char *s) /* queue only: the host drains it, the caller never waits */
 {
-    if (!s || !s[0]) return;
+    if (!s || !s[0] || !nus_slot) return; /* LVGL starts before Bluetooth: the queue is not there yet */
     portENTER_CRITICAL(&nus_mux);
     if (nus_n < NUS_SLOTS) {
-        if (!nus_slot) return;
         snprintf(nus_slot[nus_w], NUS_CAP, "%s", s);
         nus_w = (uint8_t)((nus_w + 1) % NUS_SLOTS);
         nus_n++;
@@ -902,7 +900,7 @@ static void gb_hello(void)
     bool ch = false;
     int pct = shell_battery_level(&ch);
     char line[72];
-    gb_send("{\"t\":\"ver\",\"fw\":\"1.6.3\",\"hw\":\"Pip\"}\r\n");
+    gb_send("{\"t\":\"ver\",\"fw\":\"1.6.4\",\"hw\":\"Pip\"}\r\n");
     snprintf(line, sizeof line, "{\"t\":\"status\",\"bat\":%d,\"chg\":%d}\r\n", pct < 0 ? 0 : pct, ch ? 1 : 0);
     gb_send(line);
 }
@@ -1622,7 +1620,8 @@ void ble_start(void)
     ble_npl_callout_init(&radio_call, nimble_port_get_dflt_eventq(), radio_apply, NULL);
     ble_npl_callout_init(&act_call, nimble_port_get_dflt_eventq(), act_apply, NULL);
     ble_npl_callout_init(&pair_call, nimble_port_get_dflt_eventq(), pair_watch, NULL);
-    nus_slot = heap_caps_malloc(NUS_SLOTS * NUS_CAP, MALLOC_CAP_SPIRAM);
+    if (!nus_slot) nus_slot = heap_caps_malloc(NUS_SLOTS * NUS_CAP, MALLOC_CAP_SPIRAM);
+    if (!nus_slot) nus_slot = heap_caps_malloc(NUS_SLOTS * NUS_CAP, MALLOC_CAP_INTERNAL);
     if (!nus_slot) ESP_LOGE(TAG, "BLE init FAILED: UART queue");
     ble_npl_callout_reset(&pair_call, ble_npl_time_ms_to_ticks32(1000));
     nus_tx_ready = true;
