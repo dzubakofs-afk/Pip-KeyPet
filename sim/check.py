@@ -400,6 +400,8 @@ _, st = run("0.1:L2 0.3:onotify 0.6:d233,86 0.65:u 0.9:B 1.3:N", 1.7)
 ok &= check("privacy off: no banner, nothing kept", st["screen"] != "banner", st)
 _, st = run("0.05:H1", 33)
 ok &= check("left alone 30 s: the screen sleeps", st["display"] == "0", st)
+_, st = run("0.2:otetris 0.6:d233,180 0.75:m233,240 0.9:m233,320 1.05:u", 1.4)
+ok &= check("tetris swipe down stays in the game", st.get("screen") == "tetris", st)
 for game in ("ball", "xo", "eight", "coin", "dice", "maze", "snake", "mine", "tetris"):
     _, st = run(f"0:z15 0.2:o{game}", 17)
     ok &= check(f"{game} stays awake past the sleep timeout", st["display"] == "1" and st.get("screen") == game, st)

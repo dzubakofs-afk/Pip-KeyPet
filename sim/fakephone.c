@@ -75,13 +75,28 @@ static void on_host(int what, int dx, int dy)
     else if (what >= HOST_PLAY_PAUSE && what <= HOST_VOL_DOWN) fp.media = media[what - HOST_PLAY_PAUSE];
 }
 
+static int bt_pair, bt_bonds = 2, bt_radio = 1;
+void fake_bt_state(int mode) /* 0 idle, 1 pairing window, 2 phone connected, 3 bonds full */
+{
+    bt_pair = mode == 1 ? 96 : 0;
+    bt_bonds = mode == 3 ? 8 : 2;
+    bt_radio = 1;
+    if (mode == 2) fake_phone('L', 2);
+    else fake_phone('L', 0);
+}
 static void bt_query(phone_bt_t *s) /* the Bluetooth page: the pretend phone and computer */
 {
-    s->n = 0, s->bonds = 2, s->advertising = true;
+    memset(s, 0, sizeof *s);
+    s->n = 0, s->bonds = bt_bonds, s->advertising = bt_pair > 0, s->radio = bt_radio, s->pair_left = bt_pair;
+    snprintf(s->addr, sizeof s->addr, "C4:12:34:56:78:9A");
     if (fp.link == PHONE_ON) s->peer[s->n++] = (phone_peer_t){.role = PEER_PHONE, .rssi = -52, .secs = 754, .encrypted = true, .bonded = true, .ready = true, .ancs = true, .ams = true, .cts = true};
     if (fp.host == HOST_ON) s->peer[s->n++] = (phone_peer_t){.role = PEER_COMPUTER, .rssi = -61, .secs = 120, .encrypted = true, .bonded = true};
 }
-static void bt_act(int what) { fp.last = what == BT_RECONNECT_PHONE ? "bt reconnect" : "bt forget"; }
+static void bt_act(int what)
+{
+    if (what == BT_PAIR_START) bt_pair = 120;
+    fp.last = what == BT_RECONNECT_PHONE ? "bt reconnect" : what == BT_PAIR_START ? "bt pair" : "bt forget";
+}
 
 void fake_phone_init(void) { phone_on_command(on_command), phone_on_host(on_host), phone_on_bt(bt_query, bt_act); }
 

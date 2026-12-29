@@ -222,6 +222,7 @@ static void run_event(const char *ev)
     else if (ev[0] == 'c') charge_set_enabled(ev[1] != '0');
     else if (ev[0] == 'H') shell_set_theme(atoi(ev + 1));
     else if (ev[0] == 'L' || ev[0] == 'N' || ev[0] == 'C' || ev[0] == 'M') fake_phone(ev[0], atoi(ev + 1)); /* the fake iPhone */
+    else if (ev[0] == 'h') fake_bt_state(atoi(ev + 1));
     else if (ev[0] == 'T') clock_jump += atof(ev + 1) * 3600;
     else if (ev[0] == 'F') pip_action(PIP_ACT_FEED);
     else if (ev[0] == 'G') pip_action(PIP_ACT_PLAY);
