@@ -61,3 +61,8 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-test-manifest")
     testImplementation("org.robolectric:robolectric:4.14.1")
 }
+
+tasks.withType<Test>().configureEach {
+    /* Robolectric сам качает android-all. Maven Central на этих банках отвечает 429, зеркало Google — нет. */
+    systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2/")
+}
