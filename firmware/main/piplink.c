@@ -54,7 +54,7 @@ static void fill(pip_dev_t *d)
     snprintf(d->react, sizeof d->react, "%s", in.reaction ? in.reaction : "");
     memset(d->fw, 0, sizeof d->fw);
     if (app && app->version[0]) memcpy(d->fw, app->version, sizeof d->fw - 1);
-    else memcpy(d->fw, "1.6.9", 5);
+    else memcpy(d->fw, "1.6.10", 5);
     memset(d->crash, 0, sizeof d->crash);
     if (pip_crash_text()) memcpy(d->crash, pip_crash_text(), sizeof d->crash - 1);
     if (weather_has() && weather_get() && weather_get()->loc[0]) {
@@ -127,6 +127,7 @@ void piplink_line(const char *line)
                  "{\"t\":\"weather\",\"temp\":%d,\"hum\":%d,\"code\":%d,\"txt\":\"%s\",\"wind\":1,\"wdir\":0,\"loc\":\"%s\",\"hi\":%d,\"lo\":%d}",
                  c.temp_k, c.hum, c.code, c.txt, c.loc, c.hi_k, c.lo_k);
         weather_apply(body);
+        ESP_LOGI("p1", "weather received %s %d", c.loc[0] ? c.loc : "-", c.temp_k >= 200 ? c.temp_k - 273 : c.temp_k);
     } else if (!strcmp(c.op, "time") && c.unix_s > 1600000000) {
         struct timeval tv = {.tv_sec = c.unix_s};
         settimeofday(&tv, NULL);

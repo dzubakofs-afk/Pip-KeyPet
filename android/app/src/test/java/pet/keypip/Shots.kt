@@ -25,7 +25,7 @@ class Shots {
     @Test fun pairingLost() = snap { PairScreen(Phase.Lost, emptyList(), "gatt status=133", {}, {}, {}) }
     @Test fun pairingConnected() = snap { PairScreen(Phase.Connected, emptyList(), "", {}, {}, {}) }
     @Test fun home() = snap { HomeScreen(live, Phase.Connected, {}, {}) {} }
-    @Test fun weather() = snap("weather") { WeatherScreen(live, true, sky, {}) {} }
+    @Test fun weather() = snap("weather") { WeatherScreen(live, true, sky, "Сводка на 12:40, отправлена Пипу в 12:40", {}) {} }
     @Test fun look() = snap("look") { LookScreen(live.copy(menu = 0, theme = 1), {}, {}, {}) }
     @Test fun games() = snap("games") { GamesScreen(live, {}) {} }
     @Test fun settings() = snap("settings") { SettingsScreen(live, {}, {}, {}, {}, {}, {}, {}, {}) }
