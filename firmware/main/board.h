@@ -28,3 +28,7 @@ void debug_line(char *line);              /* a command line from the BLE debug l
 bool ble_debug_on(void);
 void ble_debug_send(const char *s, int n); /* to the BLE debug page */
  /* the USB debug link: status out, commands in (tools/pipdebug.py) */
+bool board_dark(void);   /* the glass is off: the debug task may sleep unless a USB host is on the port */
+bool board_usb(void);    /* VBUS on the charger: a cable is in, serial or just power */
+void board_nudge(void);  /* screen, USB or a debug command: wake the sleeping board tasks */
+void debug_nudge(void);

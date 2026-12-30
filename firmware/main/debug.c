@@ -88,6 +88,8 @@ static int demo_s, demo_list[PIP_MOOD_COUNT], demo_n, demo_k;
 static int64_t demo_next;
 
 static QueueHandle_t ble_lines; /* commands from the BLE link, run here rather than in the BLE host task */
+static TaskHandle_t debug_th;
+void debug_nudge(void) { if (debug_th) xTaskNotifyGive(debug_th); }
 
 static SemaphoreHandle_t io_mu;
 
@@ -112,6 +114,7 @@ void debug_line(char *line)
     char l[160];
     snprintf(l, sizeof l, "%s", line);
     if (ble_lines) xQueueSend(ble_lines, l, 0);
+    board_nudge(); /* a BLE command must not wait out the dark 1.5 s poll */
 }
 
 /* ---------- «Учёба» ----------
@@ -746,9 +749,16 @@ static void debug_task(void *arg)
     static char line[320]; /* a study chunk is ~80 bytes; longer than this is dropped, not parsed in half */
     int len = 0;
     int64_t next_status = 0, next_hist = 0;
+    debug_th = xTaskGetCurrentTaskHandle();
     for (;;) {
         uint8_t buf[64];
-        int r = usb_serial_jtag_read_bytes(buf, sizeof buf, pdMS_TO_TICKS(50));
+        /* USB host on the port: keep the 50 ms command poll and the 1 s @S dump, even with the glass off.
+           Dark and no USB: 1.5 s, no @S, so this task is not a 20 Hz wakeup. BLE commands call board_nudge. */
+        bool usb = usb_serial_jtag_is_connected() || board_usb();
+        bool quiet = board_dark() && !usb;
+        /* sleep until a command, a screen wake, or the poll interval: 50 ms on USB, 1.5 s when dark and alone */
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(quiet ? 1500 : 50));
+        int r = usb_serial_jtag_read_bytes(buf, sizeof buf, 0);
         for (int i = 0; i < r; i++) {
             if (buf[i] == '\n') {
                 if (len < (int)sizeof line) line[len] = 0, command(line);
@@ -761,7 +771,7 @@ static void debug_task(void *arg)
         while (xQueueReceive(ble_lines, bl, 0)) command(bl);
         while (study_q && xQueueReceive(study_q, &job, 0) == pdTRUE) study_job_run(&job);
         int64_t now = esp_timer_get_time();
-        if (now >= next_status) next_status = now + 1000000, status();
+        if (!quiet && now >= next_status) next_status = now + 1000000, status();
         if (now >= next_hist && time(NULL) > 1735689600) { next_hist = now + 60000000; ui_lock(), hist_add(), ui_unlock(); }
         if (demo_s && now >= demo_next) { /* the show: one mood after another */
             demo_next = now + (int64_t)demo_s * 1000000;
@@ -772,5 +782,5 @@ static void debug_task(void *arg)
 
 void debug_start(void)
 {
-    if (xTaskCreate(debug_task, "debug", 8192, NULL, 3, NULL) != pdPASS) ESP_LOGE("debug", "task FAILED: debug");
+    if (xTaskCreate(debug_task, "debug", 8192, NULL, 3, &debug_th) != pdPASS) ESP_LOGE("debug", "task FAILED: debug");
 } /* was 4096: painting «Учёба» from here overflowed it and @S stopped */

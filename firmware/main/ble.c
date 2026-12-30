@@ -901,7 +901,7 @@ static void gb_hello(void)
     bool ch = false;
     int pct = shell_battery_level(&ch);
     char line[72];
-    gb_send("{\"t\":\"ver\",\"fw\":\"1.6.10\",\"hw\":\"Pip\"}\r\n");
+    gb_send("{\"t\":\"ver\",\"fw\":\"1.6.11\",\"hw\":\"Pip\"}\r\n");
     snprintf(line, sizeof line, "{\"t\":\"status\",\"bat\":%d,\"chg\":%d}\r\n", pct < 0 ? 0 : pct, ch ? 1 : 0);
     gb_send(line);
 }
@@ -1459,7 +1459,7 @@ void ble_forget_all(void) { bt_act(BT_FORGET_ALL); }
 void ble_addr_text(char *out, int n)
 {
     uint8_t addr[6] = {0};
-    /* debug asks every second, and 1.6.10 starts that task before NimBLE: the host mutex is not there yet */
+    /* debug asks every second, and the debug task starts before NimBLE: the host mutex is not there yet */
     if (!out || n < 18 || !up || ble_hs_id_copy_addr(b.own_addr, addr, NULL) != 0) { if (out && n) out[0] = 0; return; }
     snprintf(out, n, "%02X:%02X:%02X:%02X:%02X:%02X", addr[5], addr[4], addr[3], addr[2], addr[1], addr[0]);
 }

@@ -295,6 +295,26 @@ static int64_t render_start;
 static float render_ms; /* LVGL's own drawing, without waiting for the panel */ /* frames that reached the panel, for the status line */
 static float refr_ms; /* LVGL refresh time, see refr_cb */
 static volatile int panel_want = 100, panel_lit = 100; /* the screen: 0 off (asleep), 25 dimmed, 100; the panel task applies it */
+static TaskHandle_t mic_th, audio_th, panel_th;
+static volatile int64_t slept_us, dark_since, slept_at_dark;
+static volatile uint32_t dark_wakes;
+
+bool board_dark(void) { return panel_want == 0; }
+void board_nudge(void)
+{
+    if (mic_th) xTaskNotifyGive(mic_th);
+    if (audio_th) xTaskNotifyGive(audio_th);
+    if (panel_th) xTaskNotifyGive(panel_th);
+    debug_nudge();
+}
+
+static esp_err_t sleep_entered(int64_t us, void *arg) { (void)us; (void)arg; return ESP_OK; }
+static esp_err_t sleep_left(int64_t us, void *arg)
+{
+    (void)arg;
+    if (us > 0) slept_us += us;
+    return ESP_OK;
+}
 static float face_ms[3]; /* face draw: whole, this core's band, the worker's band (ms, smoothed) */
 static float refr_worst, face_worst; /* the slowest refresh and face draw since the last status line, ms */
 static const char *refr_worst_on = ""; /* the screen it was on */
@@ -395,6 +415,7 @@ static bool pmu_init(i2c_master_bus_handle_t bus)
 }
 
 static struct { int mv, pct; bool charging, usb; } bat = {.pct = -1};
+bool board_usb(void) { return bat.usb; }
 
 static void pmu_battery(void)
 {
@@ -482,6 +503,11 @@ static void pm_start(void)
     esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "lit", &lit_cpu);
     esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "lit", &lit_awake);
     esp_pm_lock_acquire(lit_cpu), esp_pm_lock_acquire(lit_awake);
+    esp_pm_sleep_cbs_register_config_t cbs = {
+        .enter_cb = sleep_entered, .exit_cb = sleep_left,
+        .enter_cb_prior = 0, .exit_cb_prior = 0,
+    };
+    esp_pm_light_sleep_register_cbs(&cbs);
 }
 
 /* light sleep isolates every pin (an S3 workaround, not optional); these must hold through it: the panel's and the
@@ -497,6 +523,7 @@ static void pm_lit(bool lit)
     if (lit) esp_pm_lock_acquire(lit_cpu), esp_pm_lock_acquire(lit_awake);
     else esp_pm_lock_release(lit_awake), esp_pm_lock_release(lit_cpu);
     ESP_LOGI(TAG, "chip %s", lit ? "awake" : "sleeping between wakeups");
+    board_nudge();
 }
 
 /* Side keys are read here, but opening a screen is deep LVGL. That used to run on this task's 4 KB
@@ -507,7 +534,7 @@ static void sensors_task(void *arg)
     bool imu = qmi_init(bsp_i2c_get_handle());
     bool power = pmu_init(bsp_i2c_get_handle());
     if (!power) ESP_LOGW(TAG, "AXP2101 not answering: no battery level, no PWR key");
-    int64_t last_bat = 0, last_batlog = esp_timer_get_time();
+    int64_t last_bat = 0, last_usb = 0, last_batlog = esp_timer_get_time();
     int lit = 0, ticks = 0;
     bool ble_off = false, lit_held = true;
     batlog_load();
@@ -516,11 +543,13 @@ static void sensors_task(void *arg)
     int64_t last = esp_timer_get_time(), last_log = last, last_save = last;
     float mic_peak = 0;
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(panel_want ? 20 : 80)); /* dark: fewer wakes; raise and face-down still seen */
+        /* dark: 100 ms keeps raise-to-wake and face-down (imu.c clamps dt at 120 ms) and lets the chip light-sleep */
+        vTaskDelay(pdMS_TO_TICKS(panel_want ? 20 : 100));
         int64_t now = esp_timer_get_time();
         float dt = (now - last) / 1e6f, a[3], g[3];
         last = now;
         bool have_a = imu && qmi_read(a, g);
+        if (!panel_want) dark_wakes++;
 
         ui_lock();
         static bool real_time;
@@ -544,7 +573,16 @@ static void sensors_task(void *arg)
         if (theme_index() != theme_saved) save_theme = theme_index();
         /* buttons are read in the LVGL task: this loop used to sample them, then block on the UI
            lock, and a tap that happened while it was blocked never reached the screen */
-        if (power && now - last_bat > 2000000) last_bat = now, pmu_battery();
+        /* lit: battery every 2 s. dark: full gauge every 45 s, USB plug/unplug every 1 s */
+        if (power) {
+            int64_t bat_every = panel_want ? 2000000 : 45000000;
+            if (now - last_bat > bat_every) last_bat = now, pmu_battery();
+            else if (!panel_want && now - last_usb > 1000000) {
+                last_usb = now;
+                int s1 = pmu_get(AXP_STATUS1);
+                if (s1 >= 0 && ((s1 & 0x20) != 0) != bat.usb) last_bat = now, pmu_battery(), board_nudge();
+            }
+        }
         pip_info_t in;
         pip_get_info(&in);
         panel_want = pip_display_level();
@@ -579,6 +617,13 @@ static void sensors_task(void *arg)
             lit_held = panel_want > 0, pm_lit(lit_held);
             if (imu) qmi_doze(!lit_held), pip_imu_hold(0.35f); /* the mode switch itself is not a pick-up */
             ble_doze(!lit_held);
+            if (!lit_held) dark_since = esp_timer_get_time(), slept_at_dark = slept_us, dark_wakes = 0;
+            else if (dark_since) {
+                int dark_s = (int)((esp_timer_get_time() - dark_since) / 1000000);
+                int slept_ms = (int)((slept_us - slept_at_dark) / 1000);
+                ESP_LOGI(TAG, "sleep stats: dark %ds wakes %u light_sleep_ms %d", dark_s, (unsigned)dark_wakes, slept_ms);
+                dark_since = 0;
+            }
             ESP_LOGI(TAG, "wake path: screen %s internal %u largest %u", lit_held ? "on" : "off",
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
@@ -645,18 +690,23 @@ static void mic_task(void *arg)
     esp_codec_dev_set_in_gain(mic, MIC_GAIN_DB);
     static int16_t buf[AUDIO_RATE / 50];
     bool open = true;
-    for (int k = 0;; k++) {
-        if (k % 25 == 0) { /* twice a second: does anyone listen? (Pip's breath and bangs, the noise meter) */
-            ui_lock();
-            bool want = pip_mic_wanted() || !strcmp(shell_where(), "noise");
-            ui_unlock();
-            if (want != open) {
-                if (want) open = esp_codec_dev_open(mic, &fs) == ESP_CODEC_DEV_OK, esp_codec_dev_set_in_gain(mic, MIC_GAIN_DB);
-                else esp_codec_dev_close(mic), mic_stop(), open = false;
-                ESP_LOGI(TAG, "microphone %s", open ? "on" : "off");
-            }
+    mic_th = xTaskGetCurrentTaskHandle();
+    for (;;) {
+        ui_lock();
+        /* dark: the mic stays shut even if breath/bang features are on, so I2S cannot hold off light sleep */
+        bool want = panel_want && (pip_mic_wanted() || !strcmp(shell_where(), "noise"));
+        ui_unlock();
+        if (want != open) {
+            if (want) open = esp_codec_dev_open(mic, &fs) == ESP_CODEC_DEV_OK, esp_codec_dev_set_in_gain(mic, MIC_GAIN_DB);
+            else esp_codec_dev_close(mic), mic_stop(), open = false;
+            ESP_LOGI(TAG, "microphone %s", open ? "on" : "off");
         }
-        if (!open) { vTaskDelay(pdMS_TO_TICKS(20)); continue; }
+        if (!open) {
+            /* dark: block until the screen (or a cable) wakes us. lit but unused: check again soon, no 20 ms spin */
+            if (!panel_want) ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+            else vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
         if (esp_codec_dev_read(mic, buf, sizeof buf) == ESP_CODEC_DEV_OK) mic_feed(buf, AUDIO_RATE / 50, AUDIO_RATE);
         else vTaskDelay(pdMS_TO_TICKS(20));
     }
@@ -672,14 +722,16 @@ static void audio_task(void *arg)
     esp_codec_dev_sample_info_t fs = {.sample_rate = AUDIO_RATE, .channel = 1, .bits_per_sample = 16};
     esp_codec_dev_open(spk, &fs);
     esp_codec_dev_set_out_vol(spk, 70);
-    if (xTaskCreateWithCaps(mic_task, "mic", 4096, NULL, 4, NULL, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) ESP_LOGE(TAG, "task FAILED: mic"); /* было 3072, на плате оставалось 472 байта */ /* stack in PSRAM: this task never writes flash */
+    if (xTaskCreateWithCaps(mic_task, "mic", 4096, NULL, 4, &mic_th, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) ESP_LOGE(TAG, "task FAILED: mic"); /* было 3072, на плате оставалось 472 байта */ /* stack in PSRAM: this task never writes flash */
     static int16_t buf[256];
     bool open = true;
+    audio_th = xTaskGetCurrentTaskHandle();
     for (;;) {
         if (!voice_busy()) {
             /* an open I2S keeps the chip awake: shut it while dark and silent (and the mic, sharing it, is shut) */
             if (open && !panel_want && !mic_on()) esp_codec_dev_close(spk), open = false;
-            vTaskDelay(pdMS_TO_TICKS(20));
+            if (!panel_want && !open) ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));
+            else vTaskDelay(pdMS_TO_TICKS(20));
             continue;
         }
         if (!open) open = true, esp_codec_dev_open(spk, &fs), esp_codec_dev_set_out_vol(spk, 70);
@@ -774,20 +826,37 @@ static void rows_out(int y1, int y2, const uint16_t *src)
 /* sends the changed rows: on the next blanking, in one go (one address window, the SPI driver streams the rest).
    Above LVGL's priority so it starts the moment the pulse comes. (Pausing the face meanwhile was tried: the stream
    got no faster, the face 8 ms slower.) */
+static void panel_sleep(bool sleep)
+{
+    /* CO5300 driver: Display Off, then Sleep In / deep standby. Wake resets the panel if it went to standby. */
+    if (sleep) {
+        brightness(0);
+        esp_lcd_panel_disp_on_off(lcd_panel, false);
+        esp_lcd_panel_disp_sleep(lcd_panel, true);
+    } else {
+        esp_lcd_panel_disp_sleep(lcd_panel, false);
+        esp_lcd_panel_disp_on_off(lcd_panel, true);
+    }
+}
+
 static void panel_task(void *arg)
 {
+    panel_th = xTaskGetCurrentTaskHandle();
     for (;;) {
-        bool req = xSemaphoreTake(stream_req, pdMS_TO_TICKS(50)) == pdTRUE;
+        /* dark: wait for a nudge or a rare timeout, so this task is not a 50 ms wakeup */
+        TickType_t wait = panel_lit ? pdMS_TO_TICKS(50) : pdMS_TO_TICKS(500);
+        bool req = xSemaphoreTake(stream_req, wait) == pdTRUE;
         if (panel_want != panel_lit || bright_changed) { /* on or off: from here, so nothing else talks to the panel meanwhile */
             bright_changed = false;
             int was = panel_lit;
             panel_lit = panel_want;
-            if (!panel_lit) brightness(0), esp_lcd_panel_disp_on_off(lcd_panel, false);
+            if (!panel_lit) panel_sleep(true);
             else {
-                if (!was) esp_lcd_panel_disp_on_off(lcd_panel, true);
+                if (!was) panel_sleep(false);
                 brightness(bright * panel_lit / 100);
             }
             ESP_LOGI(TAG, "screen %s", !panel_lit ? "off" : panel_lit < 100 ? "dimmed" : "on");
+            board_nudge();
         }
         if (!req) continue;
         int64_t t0 = esp_timer_get_time();
@@ -928,7 +997,7 @@ static lv_display_t *display_start(void)
     lv_indev_t *indev = lv_indev_create();
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev, touch_read);
-    if (xTaskCreatePinnedToCoreWithCaps(panel_task, "panel", 4096, NULL, 7, NULL, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) ESP_LOGE(TAG, "task FAILED: panel");
+    if (xTaskCreatePinnedToCoreWithCaps(panel_task, "panel", 4096, NULL, 7, &panel_th, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) ESP_LOGE(TAG, "task FAILED: panel");
     return disp;
 }
 
@@ -1062,7 +1131,7 @@ void app_main(void)
 
     voice_init(AUDIO_RATE);
     if (xTaskCreate(sensors_task, "sensors", 6144, NULL, 5, NULL) != pdPASS) ESP_LOGE(TAG, "task FAILED: sensors");
-    if (xTaskCreateWithCaps(audio_task, "audio", 4096, NULL, 6, NULL, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) ESP_LOGE(TAG, "task FAILED: audio");
+    if (xTaskCreateWithCaps(audio_task, "audio", 4096, NULL, 6, &audio_th, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) ESP_LOGE(TAG, "task FAILED: audio");
     debug_start();
     if (xTaskCreate(settings_flush_task, "nvslag", 4096, NULL, 2, NULL) != pdPASS) ESP_LOGE(TAG, "task FAILED: nvslag");
     crash_stage("face");
