@@ -57,7 +57,33 @@ class PipHub(private val app: Context) : PipLink {
         private set
     var weather: WeatherNow = WeatherNow()
         private set
+    var weatherNote: String = "Погоду ещё не запрашивали"
+        private set
     fun rememberWeather(now: WeatherNow) { weather = now; heard(state) }
+    fun pushWeather(city: String) {
+        Thread {
+            try {
+                val prefs = app.getSharedPreferences("pip", Context.MODE_PRIVATE)
+                val got = openMeteo(city.ifBlank { prefs.getString("city", null) ?: "Москва" }, prefs.getBoolean("c", true))
+                rememberWeather(got.second)
+                val fetched = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
+                if (phase != Phase.Connected && demo == null) {
+                    weatherNote = "Сводка на $fetched есть, но Пип не на связи"
+                    heard(state)
+                    return@Thread
+                }
+                send(got.first)
+                weatherNote = "Сводка на $fetched, отправлена Пипу в $fetched"
+                heard(state)
+            } catch (e: WeatherFail) {
+                weatherNote = e.why
+                heard(state)
+            } catch (e: Exception) {
+                weatherNote = "Погоду не отправил: ${e.message ?: "ошибка сети"}"
+                heard(state)
+            }
+        }.start()
+    }
     override var found: List<Seen> = emptyList()
         private set
     override var log: String = ""
@@ -284,6 +310,7 @@ class PipHub(private val app: Context) : PipLink {
             ready = true
             setPhase(Phase.Connected)
             enqueue("P1 {\"op\":\"get_state\"}\n")
+            pushWeather(prefs.getString("city", null) ?: "Москва")
             while (lines.isNotEmpty()) enqueue(lines.removeFirst())
         }
         override fun onCharacteristicWrite(g: BluetoothGatt, ch: BluetoothGattCharacteristic, status: Int) {

@@ -462,7 +462,7 @@ private fun QuickAction(icon: ImageVector, label: String, onClick: () -> Unit) {
 }
 
 @Composable
-fun WeatherScreen(s: PipState, celsius: Boolean, weather: WeatherNow, onUnit: (Boolean) -> Unit, onPush: (String) -> Unit) {
+fun WeatherScreen(s: PipState, celsius: Boolean, weather: WeatherNow, note: String = "", onUnit: (Boolean) -> Unit, onPush: (String) -> Unit) {
     Screen("Погода") {
         var city by remember { mutableStateOf(weather.city.ifBlank { s.loc }) }
         CardBox {
@@ -505,7 +505,8 @@ fun WeatherScreen(s: PipState, celsius: Boolean, weather: WeatherNow, onUnit: (B
             }
             Spacer(Modifier.height(8.dp))
             AccButton("Взять прогноз и отправить") { onPush(city) }
-            Text("Open-Meteo, без ключа. Повтор каждые 45 минут, пока приложение держит связь.", color = Dim, modifier = Modifier.padding(top = 12.dp))
+            Text(note.ifBlank { "Погоду ещё не запрашивали" }, color = if (note.contains("не ") || note.contains("нет") || note.contains("Не ")) Acc else Dim, modifier = Modifier.padding(top = 12.dp))
+            Text("Open-Meteo, без ключа. Повтор каждые 45 минут, пока приложение держит связь.", color = Dim, modifier = Modifier.padding(top = 8.dp))
         }
     }
 }

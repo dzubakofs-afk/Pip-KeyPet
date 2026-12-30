@@ -146,15 +146,9 @@ internal fun Root(hub: PipHub, activity: ComponentActivity) {
             }
             composable("weather") {
                 if (tick < 0) return@composable
-                WeatherScreen(hub.state, celsius, hub.weather, { prefs.edit().putBoolean("c", it).apply() }) { city ->
-                    prefs.edit().putString("city", city).apply()
-                    Thread {
-                        try {
-                            val got = openMeteo(city, prefs.getBoolean("c", true)) ?: return@Thread
-                            hub.rememberWeather(got.second)
-                            hub.send(got.first)
-                        } catch (_: Exception) { }
-                    }.start()
+                WeatherScreen(hub.state, celsius, hub.weather, hub.weatherNote, { prefs.edit().putBoolean("c", it).apply() }) { city ->
+                    prefs.edit().putString("city", city.ifBlank { "Москва" }).apply()
+                    hub.pushWeather(city)
                 }
             }
             composable("look") {
@@ -205,25 +199,34 @@ fun wmoToOwm(code: Int) = when (code) {
     else -> 800
 }
 
-fun openMeteo(city: String, celsius: Boolean): Pair<String, WeatherNow>? {
-    return try {
-        val q = URLEncoder.encode(city.ifBlank { "Moscow" }, "UTF-8")
-        val geo = http("https://geocoding-api.open-meteo.com/v1/search?name=$q&count=1") ?: return null
-        val lat = num(geo, "latitude") ?: return null
-        val lon = num(geo, "longitude") ?: return null
-        val name = Protocol.strField(geo, "name") ?: city
-        val fc = http("https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,relative_humidity_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,weather_code&forecast_days=5&timezone=auto") ?: return null
-        val t = num(fc, "temperature_2m") ?: return null
-        val hum = (num(fc, "relative_humidity_2m") ?: 0.0).toInt()
-        val wmo = (num(fc, "weather_code") ?: 0.0).toInt()
-        val code = wmoToOwm(wmo)
-        val hi = num(fc, "temperature_2m_max") ?: t
-        val lo = num(fc, "temperature_2m_min") ?: t
-        fun k(c: Double) = (c + 273.15).toInt()
-        val line = Protocol.weather(k(t), code, hum, k(hi), k(lo), name, if (celsius) "C" else "F")
-        val days = daily(fc)
-        line to WeatherNow(name, t.toInt(), code, hum, days)
-    } catch (_: Exception) { null }
+class WeatherFail(val why: String) : Exception(why)
+
+fun openMeteo(city: String, celsius: Boolean): Pair<String, WeatherNow> {
+    val want = city.ifBlank { "Москва" }
+    val q = URLEncoder.encode(want, "UTF-8")
+    /* Без language=ru Open-Meteo не находит «Москва» и «Алматы»: ответ пустой, широты нет. */
+    val geo = geoSearch(q, "ru") ?: geoSearch(q, "en")
+        ?: throw WeatherFail("Не нашёл город «$want». Проверьте написание.")
+    val lat = num(geo, "latitude") ?: throw WeatherFail("У города «$want» нет координат.")
+    val lon = num(geo, "longitude") ?: throw WeatherFail("У города «$want» нет координат.")
+    val name = Protocol.strField(geo, "name") ?: want
+    val fc = http("https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,relative_humidity_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,weather_code&forecast_days=5&timezone=auto")
+        ?: throw WeatherFail("Прогноз не скачался. Проверьте интернет.")
+    val t = num(fc, "temperature_2m") ?: throw WeatherFail("В прогнозе нет температуры.")
+    val hum = (num(fc, "relative_humidity_2m") ?: 0.0).toInt()
+    val wmo = (num(fc, "weather_code") ?: 0.0).toInt()
+    val code = wmoToOwm(wmo)
+    val hi = num(fc, "temperature_2m_max") ?: t
+    val lo = num(fc, "temperature_2m_min") ?: t
+    fun k(c: Double) = (c + 273.15).toInt()
+    val line = Protocol.weather(k(t), code, hum, k(hi), k(lo), name, if (celsius) "C" else "F")
+    return line to WeatherNow(name, t.toInt(), code, hum, daily(fc))
+}
+
+private fun geoSearch(q: String, lang: String): String? {
+    val geo = http("https://geocoding-api.open-meteo.com/v1/search?name=$q&count=1&language=$lang")
+        ?: throw WeatherFail("Город не удалось найти: нет ответа от Open-Meteo.")
+    return if (geo.contains("\"results\"")) geo else null
 }
 
 private fun daily(json: String): List<ForecastDay> {
@@ -285,10 +288,8 @@ class PipService : Service() {
                 while (!Thread.currentThread().isInterrupted) {
                     try { Thread.sleep(45 * 60 * 1000L) } catch (_: InterruptedException) { break }
                     try {
-                        val city = prefs.getString("city", null) ?: continue
-                        val got = openMeteo(city, prefs.getBoolean("c", true)) ?: continue
-                        hub.rememberWeather(got.second)
-                        hub.send(got.first)
+                        val city = prefs.getString("city", null) ?: "Москва"
+                        hub.pushWeather(city)
                     } catch (_: Exception) { }
                 }
             }.start()
