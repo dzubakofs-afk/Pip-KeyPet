@@ -197,7 +197,7 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
             PipSay.limit = if (cfg.story && said.contains("сказк")) 900 else cfg.replyMax
             if (brain is GigaChatBrain) brain.scene = scene() + "\n" + PipMemory.prompt(if (memoryOn) PipStore.facts(app) else emptyList(), memoryOn) + "\n" + PipMind.prompt(cfg) + summaryHint(cfg)
             val morning = takeMorning(cfg)
-            val reply = if (morning != null) Reply(morning, "happy", "yes", speak = morning) else brain.answer(history, said)
+            val reply = if (morning != null) morningReply(brain, key, morning) else brain.answer(history, said)
             if (mine != gen) return
             val shown = PipSay.shown(reply.text).ifBlank { "Я слушаю." }
             val spoken = reply.speak.ifBlank { shown }
@@ -370,7 +370,23 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
         val notes = PipAlarms.all(app).joinToString(". ") { it.text }.ifBlank { "напоминаний на сегодня нет" }
         val diary = if (cfg.diary) PipDiary.yesterday(app)?.let { " Вчера ты говорил: $it." }.orEmpty() else ""
         hub.note("talk service: morning")
-        return "Доброе утро. $weather Цель на сегодня ${cfg.stepGoal} шагов. Шутка: я маленький, но ключи без меня скучают. Сегодня: $notes.$diary"
+        return "Утреннее приветствие. $weather Цель на сегодня ${cfg.stepGoal} шагов. Напоминания: $notes.$diary Скажи это коротко, в своём характере, и добавь одну новую шутку."
+    }
+
+    private fun morningReply(brain: Brain, key: String, ask: String): Reply {
+        if (key.isNotBlank()) {
+            try {
+                return brain.answer(emptyList(), ask)
+            } catch (e: Exception) {
+                hub.note("утро: ${talkWhy(e)}, шаблон")
+            }
+        } else hub.note("утро: нет ключа, шаблон")
+        val prefs = app.getSharedPreferences("pip", Context.MODE_PRIVATE)
+        val used = prefs.getStringSet("nn_jokes", emptySet()).orEmpty().mapNotNull { it.toIntOrNull() }.toSet()
+        val (at, next) = PipMind.nextJoke(used, (System.currentTimeMillis() % 97).toInt())
+        prefs.edit().putStringSet("nn_jokes", next.map { it.toString() }.toSet()).apply()
+        val body = ask.removePrefix("Утреннее приветствие. ").substringBefore(" Скажи это")
+        return Reply("Доброе утро. $body ${PipMind.jokes[at]}", "happy", "yes")
     }
 
     private fun summaryHint(cfg: MindCfg): String {

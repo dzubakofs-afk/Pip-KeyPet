@@ -47,6 +47,23 @@ class PipMindTest {
         assertTrue(on.contains("300"))
     }
 
+    @Test fun walkSettingAndDailyCountStayApart() {
+        assertEquals(2, PipMind.walkMaxFrom(max = null, legacy = 0))
+        assertEquals(3, PipMind.walkMaxFrom(max = null, legacy = 3))
+        assertEquals(4, PipMind.walkMaxFrom(max = 4, legacy = 1))
+        assertEquals("nn_walk_max", PipMind.WALK_MAX)
+        assertEquals("nn_walk_count", PipMind.WALK_COUNT)
+    }
+
+    @Test fun jokesDoNotRepeatUntilTheSetIsDone() {
+        val first = PipMind.nextJoke(emptySet(), 0)
+        val second = PipMind.nextJoke(first.second, 0)
+        assertTrue(first.first != second.first)
+        assertEquals(2, second.second.size)
+        val reset = PipMind.nextJoke(PipMind.jokes.indices.toSet(), 1)
+        assertEquals(1, reset.second.size)
+    }
+
     @Test fun bankAndSmsCodesAreExcluded() {
         assertTrue(PipMind.secretNote("СберБанк", "Код", "никому"))
         assertTrue(PipMind.secretNote("Сообщения", "Код", "Ваш код 482193"))

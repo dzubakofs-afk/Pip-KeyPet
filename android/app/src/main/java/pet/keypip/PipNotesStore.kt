@@ -6,9 +6,46 @@ import org.json.JSONObject
 import java.io.File
 
 object PipNotesStore {
+    fun rememberApp(ctx: Context, app: String, locked: Boolean) {
+        val prefs = ctx.getSharedPreferences("pip", Context.MODE_PRIVATE)
+        val seen = prefs.getStringSet("nn_seen_apps", emptySet()).orEmpty().toMutableSet()
+        seen.add(app)
+        val edit = prefs.edit().putStringSet("nn_seen_apps", seen)
+        if (locked) {
+            val lock = prefs.getStringSet("nn_locked_apps", emptySet()).orEmpty().toMutableSet()
+            lock.add(app)
+            edit.putStringSet("nn_locked_apps", lock)
+        }
+        edit.apply()
+    }
+
+    fun seen(ctx: Context): List<String> =
+        ctx.getSharedPreferences("pip", Context.MODE_PRIVATE).getStringSet("nn_seen_apps", emptySet()).orEmpty().sorted()
+
+    fun locked(ctx: Context, app: String): Boolean {
+        val lock = ctx.getSharedPreferences("pip", Context.MODE_PRIVATE).getStringSet("nn_locked_apps", emptySet()).orEmpty()
+        return app in lock || PipMind.secretNote(app, "", "")
+    }
+
+    fun allowed(ctx: Context, app: String): Boolean {
+        if (locked(ctx, app)) return false
+        val chosen = ctx.getSharedPreferences("pip", Context.MODE_PRIVATE).getStringSet("nn_note_apps", null) ?: return true
+        return app in chosen
+    }
+
+    fun setAllowed(ctx: Context, app: String, on: Boolean) {
+        if (locked(ctx, app)) return
+        val prefs = ctx.getSharedPreferences("pip", Context.MODE_PRIVATE)
+        val chosen = (prefs.getStringSet("nn_note_apps", null) ?: seen(ctx).filter { !locked(ctx, it) }.toSet()).toMutableSet()
+        if (on) chosen.add(app) else chosen.remove(app)
+        prefs.edit().putStringSet("nn_note_apps", chosen).apply()
+    }
+
     fun add(ctx: Context, app: String, title: String, body: String) {
+        val secret = PipMind.secretNote(app, title, body)
+        rememberApp(ctx, app, secret)
         if (!PipMind.cfg(ctx).summary) return
-        if (PipMind.secretNote(app, title, body)) return
+        if (secret || !allowed(ctx, app)) return
         val allow = ctx.getSharedPreferences("pip", Context.MODE_PRIVATE).getStringSet("apps", emptySet()).orEmpty()
         if (allow.isNotEmpty() && app !in allow && ctx.packageManager.getLaunchIntentForPackage(app) == null) {
             /* keep human app labels too */
