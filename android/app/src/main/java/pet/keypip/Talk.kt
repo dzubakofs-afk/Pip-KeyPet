@@ -126,8 +126,9 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
             bubbles.add(Bubble(true, said))
             status = "Думаю"
             val key = Secret.load(app)
-            val brain: Brain = if (key.isBlank()) DemoBrain() else GigaChatBrain(key, prefsBase())
+            val brain: Brain = if (key.isBlank()) DemoBrain() else GigaChatBrain(key, prefsBase(), app.getSharedPreferences("pip", Context.MODE_PRIVATE))
             val reply = brain.answer(history, said)
+            if (brain is GigaChatBrain) hub.note("модель ${brain.lastModel}")
             history.add("user" to said)
             history.add("assistant" to reply.text)
             bubbles.add(Bubble(false, reply.text))
@@ -344,6 +345,9 @@ fun TalkSettings() {
     var saved by remember { mutableStateOf(Secret.load(ctx)) }
     var hint by remember { mutableStateOf("") }
     var check by remember { mutableStateOf("") }
+    var modelPick by remember { mutableStateOf(prefs.getString("giga_model", "auto") ?: "auto") }
+    var modelList by remember { mutableStateOf(prefs.getString("giga_models", null)?.let { GigaChatBrain.parseModels(it) } ?: emptyList()) }
+    val shownModel = if (modelList.isEmpty()) "модель ещё не запрошена" else GigaPick.pick(modelList, modelPick)
     CardBox {
         Text("Разговор", style = MaterialTheme.typography.titleMedium)
         if (saved.isNotBlank()) {
@@ -366,6 +370,17 @@ fun TalkSettings() {
         OutlinedTextField(base, { base = it }, label = { Text("Адрес сервера") }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true)
         if (hint.isNotBlank()) Text(hint, color = Acc, modifier = Modifier.padding(top = 6.dp))
         if (check.isNotBlank()) Text(check, color = Ink, modifier = Modifier.padding(top = 6.dp))
+        Text("Модель: $shownModel", color = Dim, modifier = Modifier.padding(top = 8.dp))
+        AccButton(if (modelPick == "auto") "Авто, Lite" else "Авто") {
+            modelPick = "auto"
+            prefs.edit().putString("giga_model", "auto").apply()
+        }
+        GigaPick.chat(modelList).forEach { m ->
+            AccButton(if (modelPick == m.id) "Сейчас ${m.id}" else m.id) {
+                modelPick = m.id
+                prefs.edit().putString("giga_model", m.id).apply()
+            }
+        }
         Spacer(Modifier.height(8.dp))
         AccButton("Сохранить ключ") {
             val why = GigaKey.problem(key)
@@ -388,7 +403,12 @@ fun TalkSettings() {
             check = "Проверяю…"
             thread {
                 val result = try {
-                    GigaChatBrain(current, GigaUrl.migrate(base)).check()
+                    val brain = GigaChatBrain(current, GigaUrl.migrate(base), prefs)
+                    val result = brain.check()
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        modelList = brain.models(force = false)
+                    }
+                    result
                 } catch (e: Exception) { talkWhy(e) }
                 android.os.Handler(android.os.Looper.getMainLooper()).post { check = result }
             }

@@ -26,24 +26,37 @@ class DemoBrain : Brain {
     }
 }
 
-class GigaChatBrain(private val authKey: String, private val base: String) : Brain {
+class GigaChatBrain(
+    private val authKey: String,
+    private val base: String,
+    private val prefs: android.content.SharedPreferences? = null,
+) : Brain {
     private var token = ""
     private var tokenUntil = 0L
+    var lastModel = ""
+        private set
 
     override fun answer(history: List<Pair<String, String>>, user: String): Reply {
         val messages = JSONArray()
         messages.put(JSONObject().put("role", "system").put("content", SYSTEM))
         for ((role, text) in history.takeLast(6)) messages.put(JSONObject().put("role", role).put("content", text))
         messages.put(JSONObject().put("role", "user").put("content", user))
-        val body = JSONObject().put("model", "GigaChat").put("messages", messages).put("temperature", 0.6).toString()
         val url = GigaUrl.chat(base)
         val raw = try {
-            post(url, body, "Bearer ${token()}", "application/json")
+            chat(url, messages, fresh = false)
         } catch (e: TalkHttp) {
-            if (e.code != 401) throw e
-            token = ""
-            tokenUntil = 0
-            post(url, body, "Bearer ${token()}", "application/json")
+            when {
+                e.code == 401 -> {
+                    token = ""
+                    tokenUntil = 0
+                    chat(url, messages, fresh = false)
+                }
+                e.code == 404 && (e.message?.contains("model", ignoreCase = true) == true) -> {
+                    models(force = true)
+                    chat(url, messages, fresh = true)
+                }
+                else -> throw e
+            }
         }
         val text = JSONObject(raw).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
         return split(text)
@@ -53,8 +66,36 @@ class GigaChatBrain(private val authKey: String, private val base: String) : Bra
         token = ""
         tokenUntil = 0
         val access = token()
-        get(GigaUrl.models(base), "Bearer $access")
-        return "Работает"
+        val list = models(force = true)
+        val model = GigaPick.pick(list, prefs?.getString("giga_model", "auto"))
+        lastModel = model
+        return "Работает, модель $model"
+    }
+
+    fun models(force: Boolean): List<GigaModel> {
+        if (!force) {
+            sessionModels?.let { return it }
+            val cached = prefs?.getString("giga_models", null)
+            if (!cached.isNullOrBlank()) {
+                val parsed = parseModels(cached)
+                if (parsed.isNotEmpty()) {
+                    sessionModels = parsed
+                    return parsed
+                }
+            }
+        }
+        val raw = get(GigaUrl.models(base), "Bearer ${token()}")
+        val parsed = parseModels(raw)
+        sessionModels = parsed
+        prefs?.edit()?.putString("giga_models", raw)?.apply()
+        return parsed
+    }
+
+    private fun chat(url: String, messages: JSONArray, fresh: Boolean): String {
+        val model = GigaPick.pick(models(force = fresh), prefs?.getString("giga_model", "auto"))
+        lastModel = model
+        val body = JSONObject().put("model", model).put("messages", messages).put("temperature", 0.6).toString()
+        return post(url, body, "Bearer ${token()}", "application/json")
     }
 
     private fun token(): String {
@@ -113,6 +154,17 @@ class GigaChatBrain(private val authKey: String, private val base: String) : Bra
     }
 
     companion object {
+        @Volatile private var sessionModels: List<GigaModel>? = null
+
+        fun parseModels(raw: String): List<GigaModel> {
+            val data = JSONObject(raw).optJSONArray("data") ?: return emptyList()
+            return (0 until data.length()).mapNotNull { i ->
+                val o = data.optJSONObject(i) ?: return@mapNotNull null
+                val id = o.optString("id")
+                if (id.isBlank()) null else GigaModel(id, o.optString("type"))
+            }
+        }
+
         const val SYSTEM = "Ты Пип, милый питомец-брелок. Отвечай по-русски, коротко, одно-два предложения. В конце отдельной строкой поставь метку настроения: happy, sad, surprised, curious или content."
 
         fun split(text: String): Reply {
