@@ -17,7 +17,7 @@ static const char *TAG = "ptt";
 
 #define RATE 16000
 #define MAX_MS 15000
-#define THINK_MS 20000
+#define THINK_MS 12000
 #define JITTER_BYTES 4000 /* 500 ms of ADPCM at 64 kbit/s */
 #define PREFILL 3200      /* 400 ms before the speaker starts */
 
@@ -35,6 +35,24 @@ static int16_t pcm_hold[2];
 static int pcm_have;
 static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
 static char reply_mood[16], reply_gest[8];
+static unsigned sid;
+
+const char *ptt_state(void)
+{
+    switch (state) {
+    case ST_LISTEN: return "listen";
+    case ST_THINK: return "think";
+    case ST_TALK: return "talk";
+    case ST_ERR: return "err";
+    default: return "idle";
+    }
+}
+
+void ptt_btn(const char *src, const char *edge, int held_ms, const char *result)
+{
+    ESP_LOGI(TAG, "ptt btn %s src=%s held=%d state=%s result=%s",
+             edge ? edge : "?", src ? src : "?", held_ms, ptt_state(), result ? result : "?");
+}
 
 void ble_audio_send(const uint8_t *pkt, int n);
 
@@ -44,6 +62,13 @@ static void face(int mood, float secs, const char *name)
     pip_react(mood, secs, name);
     pip_talking(state == ST_TALK);
     ui_unlock();
+}
+
+void ptt_prelude(void)
+{
+    if (!pip_display_on()) pip_wake();
+    if (state == ST_LISTEN) return;
+    face(PIP_CURIOUS, 1.2f, "ready");
 }
 
 static void enter(int st)
@@ -66,15 +91,36 @@ static void enter(int st)
 static void note_up(void)
 {
     char line[96];
-    snprintf(line, sizeof line, "{\"v\":1,\"t\":\"ptt\",\"ev\":\"start\"}\n");
+    snprintf(line, sizeof line, "{\"v\":1,\"t\":\"ptt\",\"ev\":\"start\",\"sid\":%u}\n", sid);
     ble_nus_send(line);
+}
+
+static void note_cancel(void)
+{
+    char line[96];
+    snprintf(line, sizeof line, "{\"v\":1,\"t\":\"ptt\",\"ev\":\"cancel\",\"sid\":%u}\n", sid);
+    ble_nus_send(line);
+    ESP_LOGI(TAG, "ptt cancel sid=%u", sid);
+}
+
+static void hush(void)
+{
+    portENTER_CRITICAL(&mux);
+    j_r = j_w = j_n = 0;
+    down_end = false;
+    primed = false;
+    pcm_have = 0;
+    portEXIT_CRITICAL(&mux);
+    ui_lock();
+    pip_talking(false);
+    ui_unlock();
 }
 
 static void note_stop(void)
 {
     int ms = (int)((esp_timer_get_time() - listen_at) / 1000);
     char line[120];
-    snprintf(line, sizeof line, "{\"v\":1,\"t\":\"ptt\",\"ev\":\"stop\",\"bytes\":%u,\"ms\":%d}\n", (unsigned)up_bytes, ms);
+    snprintf(line, sizeof line, "{\"v\":1,\"t\":\"ptt\",\"ev\":\"stop\",\"sid\":%u,\"bytes\":%u,\"ms\":%d}\n", sid, (unsigned)up_bytes, ms);
     ble_nus_send(line);
     ESP_LOGI(TAG, "ptt stop bytes=%u ms=%d", (unsigned)up_bytes, ms);
 }
@@ -100,16 +146,26 @@ void ptt_hold(bool on)
 {
     if (on) {
         if (state == ST_LISTEN) return;
-        if (state == ST_TALK || state == ST_THINK) return;
-        if (!pip_display_on() || strcmp(shell_where(), "pip")) return;
+        if (!pip_display_on()) pip_wake();
+        if (strcmp(shell_where(), "pip")) {
+            ESP_LOGI(TAG, "ptt btn hold src=ui held=0 state=%s result=ignored(screen)", ptt_state());
+            return;
+        }
+        if (state == ST_THINK || state == ST_TALK || state == ST_ERR) {
+            note_cancel();
+            hush();
+            enter(ST_IDLE);
+        }
+        sid++;
         adpcm_reset(&enc);
         up_bytes = 0;
         up_seq = 0;
         listen_at = esp_timer_get_time();
         enter(ST_LISTEN);
+        voice_say(VOICE_BEEP);
         send_pkt(1, NULL, 0);
         note_up();
-        ESP_LOGI(TAG, "ptt start");
+        ESP_LOGI(TAG, "ptt start sid=%u", sid);
         board_nudge();
     } else if (state == ST_LISTEN) {
         send_pkt(2, NULL, 0);
@@ -140,6 +196,7 @@ void talk_down(const uint8_t *pkt, int n)
     int len = pkt[5] | (pkt[6] << 8);
     if (len < 0 || 7 + len > n) return;
     uint8_t flags = pkt[4];
+    if (state != ST_THINK && state != ST_TALK) return; /* a cancelled reply must not start talking again */
     if (flags & 1) {
         portENTER_CRITICAL(&mux);
         j_r = j_w = j_n = 0;
@@ -150,7 +207,7 @@ void talk_down(const uint8_t *pkt, int n)
         underruns = 0;
         adpcm_reset(&dec);
         portEXIT_CRITICAL(&mux);
-        if (state == ST_THINK || state == ST_LISTEN) enter(ST_TALK);
+        if (state == ST_THINK) enter(ST_TALK);
     }
     if (!jitter) return;
     portENTER_CRITICAL(&mux);
@@ -163,7 +220,6 @@ void talk_down(const uint8_t *pkt, int n)
     if (flags & 2) down_end = true;
     if (!primed && (j_n >= PREFILL || down_end)) primed = true;
     portEXIT_CRITICAL(&mux);
-    if (state != ST_TALK && (flags & 1)) enter(ST_TALK);
 }
 
 bool talk_playing(void) { return state == ST_TALK; }

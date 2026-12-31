@@ -1043,13 +1043,17 @@ static void touch_cb(lv_event_t *e)
         if (d > 1.5f) s.pet_recent = 0.3f;
         if (lv_tick_elaps(s.press_tick) > 450 && s.path > 80) s.petting = true; /* quicker is a swipe */
         /* a still hold on the face is push-to-talk; a stroke stays petting */
-        if (!s.ptt_on && !s.petting && s.path < 25 && lv_tick_elaps(s.press_tick) >= 400) {
+        if (!s.ptt_on && !s.petting && s.path < 25 && lv_tick_elaps(s.press_tick) >= 280) {
             s.ptt_on = true;
             ptt_hold(true);
+            ptt_btn("touch", "hold", (int)lv_tick_elaps(s.press_tick),
+                    strcmp(ptt_state(), "listen") == 0 ? "start" : "ignored(screen)");
         }
     }
     if (code == LV_EVENT_PRESSED) {
-        pip_seen();
+        pip_seen(); /* a dark screen wakes, and this same press may still become push-to-talk */
+        ptt_prelude();
+        ptt_btn("touch", "down", 0, "prelude");
         s.sx = s.fx, s.sy = s.fy;
         s.press_tick = lv_tick_get();
         s.touching = true;
@@ -1065,9 +1069,14 @@ static void touch_cb(lv_event_t *e)
         if (held) s.ptt_on = false, ptt_hold(false);
         /* a quick one-way flick is a swipe to the apps; slow back-and-forth strokes stay petting */
         bool swipe = ms < 450 && fabsf(dx) > 110 && fabsf(dy) < fabsf(dx) * 0.6f && s.path < fabsf(dx) * 1.4f;
-        if (held) { /* the hold was the microphone, not a poke */ }
-        else if (code == LV_EVENT_RELEASED && swipe && s.on_swipe) s.on_swipe(dx < 0 ? -1 : 1);
-        else if (code == LV_EVENT_RELEASED && ms < TAP_MS && s.path < 25) poke();
+        if (held) ptt_btn("touch", "up", (int)ms, "start");
+        else if (code == LV_EVENT_RELEASED && swipe && s.on_swipe) {
+            s.on_swipe(dx < 0 ? -1 : 1);
+            ptt_btn("touch", "up", (int)ms, "ignored(swipe)");
+        } else if (code == LV_EVENT_RELEASED && ms < TAP_MS && s.path < 25) {
+            poke();
+            ptt_btn("touch", "up", (int)ms, "ignored(poke)");
+        } else ptt_btn("touch", "up", (int)ms, "ignored(short)");
     }
 }
 

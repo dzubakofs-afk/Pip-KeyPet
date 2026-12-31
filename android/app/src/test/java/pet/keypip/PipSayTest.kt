@@ -33,4 +33,11 @@ class PipSayTest {
     @Test fun brandNamesStay() {
         assertEquals("Bluetooth и USB на месте", PipSay.clean("Bluetooth и USB на месте"))
     }
+
+    @Test fun stressMarksStayForSpeechAndLeaveTheScreen() {
+        val r = PipSay.parse("""{"say":"Это з+амок и замо'к.","mood":"curious"}""")
+        assertEquals("Это замок и замок.", r.text)
+        assertEquals("Это за'мок и замо'к.", r.speak)
+        assertEquals(300, PipSay.spoken("я".repeat(340)).length)
+    }
 }

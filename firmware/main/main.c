@@ -404,7 +404,7 @@ static bool pmu_init(i2c_master_bus_handle_t bus)
        already reset to 100b = 1500 mA. Rewriting it in 1.3.12 did not help and is reverted. */
     pmu_set(AXP_GAUGE_CTRL, (uint8_t)(g | 0x0A));
     pmu_set(AXP_ADC_CTRL, (uint8_t)(adc | 0x01)); /* bit 0: battery voltage ADC, already the reset default */
-    pmu_set(AXP_IRQ_EN2, (uint8_t)(irq | 0x08 | 0x03)); /* short press, plus press and release edges for the 400 ms hold */
+    pmu_set(AXP_IRQ_EN2, (uint8_t)(irq | 0x08 | 0x03)); /* short press, plus press and release edges for the 280 ms hold */
     pmu_set(AXP_IRQ_STATUS2, 0xFF); /* forget presses from before we started */
     /* REG 0x27 (datasheet §6.13.2.24): bits 3..2 are OFFLEVEL, how long PWRON must be held
        to cut the rails. 00 = 4 s, 01 = 6 s, 10 = 8 s, 11 = 10 s. The chip's own reset is 6 s;
@@ -493,7 +493,7 @@ static bool pmu_pwr_pressed(void)
     return true;
 }
 
-/* Edges: bit 1 press, bit 0 release. Short press stays the menu; a hold of 400 ms starts talking. */
+/* Edges: bit 1 press, bit 0 release. Short press stays the menu; a hold of 280 ms starts talking. */
 static int pmu_pwr_edges(void)
 {
     int st = pmu_get(AXP_IRQ_STATUS2);
@@ -995,7 +995,7 @@ static void lvgl_task(void *arg)
         {
             static int boot_was = 1;
             static int64_t pmu_at, pwr_down_at;
-            static bool pwr_down, pwr_talk;
+            static bool pwr_down, pwr_talk, pwr_woke;
             int boot = gpio_get_level(BOOT_GPIO);
             int64_t now = esp_timer_get_time();
             int pwr = 0, edges = 0;
@@ -1007,21 +1007,32 @@ static void lvgl_task(void *arg)
                 if (!edges && shortp && !pwr_down) pwr = 1; /* no edge this poll: keep the old short-press path */
             }
             if (edges & 0x02) pwr_down = true, pwr_talk = false, pwr_down_at = now;
-            if (pwr_down && !pwr_talk && now - pwr_down_at >= 400000) {
+            ui_lock();
+            if (edges & 0x02) {
+                pwr_woke = !pip_display_on();
+                if (pwr_woke) pip_seen(); /* wake now; a hold on this same press still starts talking */
+                ptt_prelude();
+                ptt_btn("button", "down", 0, "prelude");
+            }
+            if (pwr_down && !pwr_talk && now - pwr_down_at >= 280000) {
                 pwr_talk = true;
-                ui_lock();
                 ptt_hold(true);
-                ui_unlock();
+                ptt_btn("button", "hold", (int)((now - pwr_down_at) / 1000),
+                        strcmp(ptt_state(), "listen") == 0 ? "start" : "ignored(screen)");
             }
             if (edges & 0x01) {
+                int held = (int)((now - pwr_down_at) / 1000);
                 if (pwr_talk) {
-                    ui_lock();
                     ptt_hold(false);
-                    ui_unlock();
-                } else if (pwr_down) pwr = 1; /* released before 400 ms: the usual short press */
-                pwr_down = false, pwr_talk = false;
+                    ptt_btn("button", "up", held, "start");
+                } else if (pwr_down && pwr_woke) {
+                    ptt_btn("button", "up", held, "ignored(wake)");
+                } else if (pwr_down) {
+                    pwr = 1; /* released before 280 ms: the usual short press */
+                    ptt_btn("button", "up", held, "menu");
+                }
+                pwr_down = false, pwr_talk = false, pwr_woke = false;
             }
-            ui_lock();
             settings_ui_apply();
             if (boot_was && !boot) shell_button(PIP_BTN_BOOT);
             if (!boot_was && boot) shell_button_up(PIP_BTN_BOOT);
