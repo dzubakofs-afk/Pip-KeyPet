@@ -7,6 +7,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProtocolTest {
+    @Test fun adpcmRoundTrip() {
+        val enc = Adpcm()
+        val dec = Adpcm()
+        val pcm = ShortArray(320) { ((it * 37) % 4000 - 2000).toShort() }
+        val packed = enc.encode(pcm)
+        val back = dec.decode(packed, 0, packed.size)
+        assertEquals(160, packed.size)
+        assertEquals(320, back.size)
+        var err = 0
+        for (i in 8 until 320) err += kotlin.math.abs(pcm[i] - back[i])
+        assertTrue(err / 312 < 400)
+    }
+
+    @Test fun replyMood() {
+        val r = GigaChatBrain.split("Привет.\nhappy")
+        assertEquals("Привет.", r.text)
+        assertEquals("happy", r.mood)
+    }
+
     @Test fun pipNames() {
         org.junit.Assert.assertTrue(isPipName("Pip"))
         org.junit.Assert.assertTrue(isPipName("Bangle.js"))

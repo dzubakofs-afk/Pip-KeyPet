@@ -1,0 +1,355 @@
+package pet.keypip
+
+import android.content.Context
+import android.media.AudioFormat
+import android.os.Bundle
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import org.json.JSONObject
+import org.vosk.Model
+import org.vosk.Recognizer
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Locale
+import java.util.zip.ZipInputStream
+import kotlin.concurrent.thread
+
+data class Bubble(val mine: Boolean, val text: String)
+
+class TalkSession(private val app: Context, private val hub: PipHub) {
+    var status by mutableStateOf("Нажмите и держите, чтобы говорить")
+        private set
+    var error by mutableStateOf("")
+        private set
+    var modelNote by mutableStateOf("")
+        private set
+    var modelProgress by mutableStateOf(-1f)
+        private set
+    val bubbles = mutableStateListOf<Bubble>()
+    private val up = Adpcm()
+    private val pcm = ArrayList<Short>()
+    private val history = ArrayList<Pair<String, String>>()
+    private var tts: TextToSpeech? = null
+    private var busy = false
+
+    fun attach() {
+        hub.onAudio = { pkt -> onUp(pkt) }
+        hub.onTalkLine = { line -> onLine(line) }
+        if (tts == null) tts = TextToSpeech(app) { }
+        ensureModel()
+    }
+
+    fun detach() {
+        hub.onAudio = null
+        hub.onTalkLine = null
+    }
+
+    fun hold(on: Boolean) {
+        if (hub.phase != Phase.Connected) {
+            error = "Пип не на связи"
+            return
+        }
+        hub.send(Protocol.op("ptt", mapOf("on" to if (on) "1" else "0")))
+        status = if (on) "Слушаю" else "Распознаю"
+    }
+
+    private fun onLine(line: String) {
+        if (!line.contains("\"t\":\"ptt\"")) return
+        val ev = Protocol.strField(line, "ev")
+        if (ev == "start") {
+            up.reset()
+            pcm.clear()
+            status = "Слушаю"
+            error = ""
+        } else if (ev == "stop") {
+            status = "Распознаю"
+            val samples = pcm.toShortArray()
+            thread { finish(samples) }
+        }
+    }
+
+    private fun onUp(pkt: ByteArray) {
+        if (pkt.size < 7 || pkt[0] != 'A'.code.toByte() || pkt[1].toInt() != 1) return
+        val flags = pkt[4].toInt() and 0xff
+        val n = (pkt[5].toInt() and 0xff) or ((pkt[6].toInt() and 0xff) shl 8)
+        if (flags and 1 != 0) { up.reset(); pcm.clear() }
+        if (n > 0 && 7 + n <= pkt.size) {
+            val decoded = up.decode(pkt, 7, n)
+            for (s in decoded) pcm.add(s)
+        }
+    }
+
+    private fun finish(samples: ShortArray) {
+        if (busy) return
+        busy = true
+        try {
+            if (samples.size < 1600) throw TalkFail("Слишком короткая запись. Подержите кнопку дольше.")
+            val said = recognize(samples)
+            if (said.isBlank()) throw TalkFail("Не разобрал речь. Скажите ещё раз.")
+            bubbles.add(Bubble(true, said))
+            status = "Думаю"
+            val key = Secret.load(app)
+            val brain: Brain = if (key.isBlank()) DemoBrain() else GigaChatBrain(key, prefsBase())
+            val reply = brain.answer(history, said)
+            history.add("user" to said)
+            history.add("assistant" to reply.text)
+            bubbles.add(Bubble(false, reply.text))
+            status = "Пип говорит"
+            val voice = speak(reply.text)
+            stream(voice)
+            hub.send(Protocol.op("say", mapOf("mood" to reply.mood, "gest" to reply.gesture)))
+            status = "Нажмите и держите, чтобы говорить"
+        } catch (e: TalkFail) {
+            fail(e.why)
+        } catch (e: Exception) {
+            val why = e.message.orEmpty()
+            fail(if (why.contains("Unable to resolve") || why.contains("failed to connect")) "Нет интернета." else "Не получилось ответить.")
+        } finally {
+            busy = false
+        }
+    }
+
+    private fun fail(why: String) {
+        error = why
+        status = "Ошибка"
+        hub.send(Protocol.op("oops"))
+    }
+
+    private fun prefsBase(): String =
+        app.getSharedPreferences("pip", Context.MODE_PRIVATE).getString("giga", null)?.ifBlank { null }
+            ?: "https://gigachat.devices.sberbank.ru"
+
+    private fun recognize(samples: ShortArray): String {
+        val dir = File(app.filesDir, "vosk-model-small-ru")
+        if (dir.isDirectory) {
+            val model = Model(dir.absolutePath)
+            val rec = Recognizer(model, 16000f)
+            val bytes = ByteArray(samples.size * 2)
+            ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(samples)
+            rec.acceptWaveForm(bytes, bytes.size)
+            val text = JSONObject(rec.finalResult).optString("text")
+            rec.close()
+            model.close()
+            if (text.isNotBlank()) return text
+        }
+        throw TalkFail(if (dir.isDirectory) "Не разобрал речь." else "Модель распознавания ещё не скачана.")
+    }
+
+    private fun speak(text: String): ShortArray {
+        val engine = tts ?: throw TalkFail("Голос Android ещё не готов.")
+        engine.language = Locale("ru", "RU")
+        val wav = File(app.cacheDir, "pip-reply.wav")
+        val done = Object()
+        var ok = false
+        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(id: String?) {}
+            override fun onDone(id: String?) { synchronized(done) { ok = true; done.notifyAll() } }
+            @Deprecated("old") override fun onError(id: String?) { synchronized(done) { done.notifyAll() } }
+        })
+        val params = Bundle()
+        engine.synthesizeToFile(text, params, wav, "pip")
+        synchronized(done) { done.wait(20000) }
+        if (!ok || !wav.isFile) throw TalkFail("Не удалось произнести ответ.")
+        return resample(readWav(wav), 16000)
+    }
+
+    private fun stream(pcm16: ShortArray) {
+        val enc = Adpcm()
+        var seq = 0
+        hub.sendAudio(audioPacket(2, seq++, 1, ByteArray(0)))
+        var at = 0
+        while (at < pcm16.size) {
+            val n = minOf(320, pcm16.size - at) and 1.inv()
+            if (n <= 0) break
+            val slice = pcm16.copyOfRange(at, at + n)
+            hub.sendAudio(audioPacket(2, seq++, 0, enc.encode(slice)))
+            at += n
+            Thread.sleep(18)
+        }
+        hub.sendAudio(audioPacket(2, seq, 2, ByteArray(0)))
+    }
+
+    private fun ensureModel() {
+        val dir = File(app.filesDir, "vosk-model-small-ru")
+        if (dir.isDirectory) { modelNote = "Распознавание на телефоне готово"; return }
+        thread {
+            try {
+                modelNote = "Скачиваю русскую модель распознавания"
+                modelProgress = 0f
+                val zip = File(app.cacheDir, "vosk-ru.zip")
+                val c = URL("https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip").openConnection() as HttpURLConnection
+                c.connectTimeout = 20000
+                c.readTimeout = 30000
+                val total = c.contentLength.coerceAtLeast(1)
+                c.inputStream.use { input ->
+                    FileOutputStream(zip).use { out ->
+                        val buf = ByteArray(32 * 1024)
+                        var got = 0
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            got += n
+                            modelProgress = got.toFloat() / total
+                        }
+                    }
+                }
+                unzip(zip, app.filesDir)
+                zip.delete()
+                val unpacked = app.filesDir.listFiles()?.firstOrNull { it.isDirectory && it.name.startsWith("vosk-model-small-ru") }
+                if (unpacked != null && unpacked.name != dir.name) unpacked.renameTo(dir)
+                modelProgress = -1f
+                modelNote = if (dir.isDirectory) "Распознавание на телефоне готово" else "Модель скачалась, но папка не нашлась"
+            } catch (_: Exception) {
+                modelProgress = -1f
+                modelNote = "Модель не скачалась. Нужен интернет при первом запуске."
+            }
+        }
+    }
+
+    private fun unzip(zip: File, dest: File) {
+        ZipInputStream(zip.inputStream()).use { z ->
+            while (true) {
+                val e = z.nextEntry ?: break
+                val out = File(dest, e.name)
+                if (e.isDirectory) out.mkdirs()
+                else {
+                    out.parentFile?.mkdirs()
+                    out.outputStream().use { z.copyTo(it) }
+                }
+            }
+        }
+    }
+}
+
+private fun readWav(file: File): Pair<Int, ShortArray> {
+    val bytes = file.readBytes()
+    if (bytes.size < 44) return 16000 to ShortArray(0)
+    val rate = ByteBuffer.wrap(bytes, 24, 4).order(ByteOrder.LITTLE_ENDIAN).int
+    var at = 12
+    var dataAt = 44
+    var dataLen = bytes.size - 44
+    while (at + 8 <= bytes.size) {
+        val id = String(bytes, at, 4)
+        val len = ByteBuffer.wrap(bytes, at + 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
+        if (id == "data") { dataAt = at + 8; dataLen = len; break }
+        at += 8 + len
+    }
+    val n = (dataLen / 2).coerceAtMost((bytes.size - dataAt) / 2)
+    val pcm = ShortArray(n)
+    ByteBuffer.wrap(bytes, dataAt, n * 2).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(pcm)
+    return rate to pcm
+}
+
+private fun resample(src: Pair<Int, ShortArray>, want: Int): ShortArray {
+    val (rate, pcm) = src
+    if (rate == want || pcm.isEmpty()) return pcm
+    val n = (pcm.size.toLong() * want / rate).toInt().coerceAtLeast(1)
+    val out = ShortArray(n)
+    for (i in 0 until n) {
+        val x = i.toDouble() * (pcm.size - 1) / (n - 1).coerceAtLeast(1)
+        val a = x.toInt()
+        val b = (a + 1).coerceAtMost(pcm.size - 1)
+        val f = x - a
+        out[i] = (pcm[a] * (1 - f) + pcm[b] * f).toInt().toShort()
+    }
+    return out
+}
+
+@Composable
+fun TalkScreen(hub: PipHub) {
+    val ctx = LocalContext.current
+    val session = remember { TalkSession(ctx.applicationContext, hub) }
+    DisposableEffect(hub) {
+        session.attach()
+        onDispose { session.detach() }
+    }
+    var tick by remember { mutableStateOf(0) }
+    DisposableEffect(session) {
+        hub.heard = { tick++ }
+        onDispose { }
+    }
+    Screen("Разговор") {
+        if (tick >= 0) Text(session.status, color = Acc, style = MaterialTheme.typography.titleMedium)
+        if (session.modelNote.isNotBlank()) Text(session.modelNote, color = Dim, modifier = Modifier.padding(top = 6.dp))
+        if (session.modelProgress >= 0f) LinearProgressIndicator(progress = { session.modelProgress }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+        if (session.error.isNotBlank()) Text(session.error, color = Acc, modifier = Modifier.padding(top = 6.dp))
+        Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            session.bubbles.forEach { b ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = if (b.mine) Arrangement.End else Arrangement.Start) {
+                    Text(
+                        b.text,
+                        color = Ink,
+                        modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(if (b.mine) Acc.copy(alpha = 0.35f) else Card).padding(12.dp),
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Button(
+            onClick = {},
+            modifier = Modifier.fillMaxWidth().pointerInput(Unit) {
+                detectTapGestures(onPress = {
+                    session.hold(true)
+                    tryAwaitRelease()
+                    session.hold(false)
+                })
+            },
+        ) { Text("Держите, чтобы говорить") }
+    }
+}
+
+@Composable
+fun TalkSettings() {
+    val ctx = LocalContext.current
+    val prefs = ctx.getSharedPreferences("pip", Context.MODE_PRIVATE)
+    var key by remember { mutableStateOf("") }
+    var base by remember { mutableStateOf(prefs.getString("giga", "https://gigachat.devices.sberbank.ru") ?: "") }
+    var saved by remember { mutableStateOf(Secret.present(ctx)) }
+    CardBox {
+        Text("Разговор", style = MaterialTheme.typography.titleMedium)
+        Text(if (saved) "Ключ GigaChat сохранён" else "Ключа нет: ответы будут учебные, без сети", color = Dim, modifier = Modifier.padding(top = 6.dp))
+        OutlinedTextField(key, { key = it }, label = { Text("Ключ авторизации GigaChat") }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true)
+        OutlinedTextField(base, { base = it }, label = { Text("Адрес сервера") }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true)
+        Spacer(Modifier.height(8.dp))
+        AccButton("Сохранить ключ") {
+            Secret.save(ctx, key.trim())
+            prefs.edit().putString("giga", base.trim()).apply()
+            key = ""
+            saved = Secret.present(ctx)
+        }
+    }
+}

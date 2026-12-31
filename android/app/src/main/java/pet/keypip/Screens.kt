@@ -36,6 +36,8 @@ import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Gesture
 import androidx.compose.material.icons.filled.Paid
+import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.ViewModule
 import androidx.compose.material.icons.filled.Warning
@@ -225,6 +227,7 @@ data class TabSpec(val id: String, val label: String, val on: ImageVector, val o
 
 val pipTabs = listOf(
     TabSpec("home", "Дом", Icons.Filled.Home, Icons.Outlined.Home),
+    TabSpec("talk", "Речь", Icons.Filled.RecordVoiceOver, Icons.Outlined.RecordVoiceOver),
     TabSpec("weather", "Погода", Icons.Filled.Cloud, Icons.Outlined.Cloud),
     TabSpec("look", "Вид", Icons.Filled.Palette, Icons.Outlined.Palette),
     TabSpec("games", "Игры", Icons.Filled.SportsEsports, Icons.Outlined.SportsEsports),
@@ -656,6 +659,7 @@ fun SettingsScreen(
             AccButton(if (s.mute) "Включить звук Пипа" else "Выключить звук Пипа", onMute)
             SettingSwitch(Icons.Filled.VolumeUp, "Звук зарядки", s.chime, onChime)
         }
+        TalkSettings()
         CardBox {
             Text("Сон и питание", style = MaterialTheme.typography.titleMedium)
             Row(Modifier.padding(top = 8.dp)) {

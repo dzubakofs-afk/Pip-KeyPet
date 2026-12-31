@@ -34,6 +34,7 @@
 #include "study.h"
 #include "study_rx.h"
 #include "weather.h"
+#include "talk.h"
 #include "gbjson.h"
 #include "esp_heap_caps.h"
 #include "services/gap/ble_svc_gap.h"
@@ -901,7 +902,7 @@ static void gb_hello(void)
     bool ch = false;
     int pct = shell_battery_level(&ch);
     char line[72];
-    gb_send("{\"t\":\"ver\",\"fw\":\"1.6.13\",\"hw\":\"Pip\"}\r\n");
+    gb_send("{\"t\":\"ver\",\"fw\":\"1.7.0\",\"hw\":\"Pip\"}\r\n");
     snprintf(line, sizeof line, "{\"t\":\"status\",\"bat\":%d,\"chg\":%d}\r\n", pct < 0 ? 0 : pct, ch ? 1 : 0);
     gb_send(line);
 }
@@ -917,6 +918,97 @@ static int nus_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
     gb_conn = conn;
     gb_feed(d, n);
     return 0;
+}
+
+/* Dedicated audio channel, appended after NUS so cached handles stay put.
+   Packet: 'A', kind (1 up, 2 down), seq LE, flags, len LE, ADPCM payload. */
+static ble_uuid128_t AUD, AUD_TX, AUD_RX;
+static uint16_t aud_tx, aud_conn = BLE_HS_CONN_HANDLE_NONE;
+#define AUD_SLOTS 8
+#define AUD_CAP 180
+static uint8_t (*aud_slot)[AUD_CAP];
+static uint8_t aud_len[AUD_SLOTS], aud_r, aud_w, aud_n;
+static portMUX_TYPE aud_mux = portMUX_INITIALIZER_UNLOCKED;
+static struct ble_npl_callout aud_callout;
+static bool aud_ready;
+static uint32_t aud_bytes;
+static int64_t aud_thr_at;
+
+static void aud_drain(struct ble_npl_event *ev)
+{
+    (void)ev;
+    uint16_t c = aud_conn;
+    if (c == BLE_HS_CONN_HANDLE_NONE || !aud_tx) return;
+    for (int budget = 0; budget < 4; budget++) {
+        uint8_t pkt[AUD_CAP];
+        int n;
+        portENTER_CRITICAL(&aud_mux);
+        if (!aud_n || !aud_slot) { portEXIT_CRITICAL(&aud_mux); return; }
+        n = aud_len[aud_r];
+        memcpy(pkt, aud_slot[aud_r], (size_t)n);
+        portEXIT_CRITICAL(&aud_mux);
+        struct os_mbuf *om = ble_hs_mbuf_from_flat(pkt, (uint16_t)n);
+        int rc = om ? ble_gatts_notify_custom(c, aud_tx, om) : BLE_HS_ENOMEM;
+        if (rc == BLE_HS_ENOMEM || rc == BLE_HS_EBUSY) {
+            ble_npl_callout_reset(&aud_callout, ble_npl_time_ms_to_ticks32(8));
+            return;
+        }
+        if (rc) {
+            portENTER_CRITICAL(&aud_mux);
+            aud_r = aud_w = aud_n = 0;
+            portEXIT_CRITICAL(&aud_mux);
+            return;
+        }
+        portENTER_CRITICAL(&aud_mux);
+        if (aud_n) { aud_r = (uint8_t)((aud_r + 1) % AUD_SLOTS); aud_n--; }
+        portEXIT_CRITICAL(&aud_mux);
+        aud_bytes += (uint32_t)n;
+    }
+    portENTER_CRITICAL(&aud_mux);
+    bool more = aud_n > 0;
+    portEXIT_CRITICAL(&aud_mux);
+    if (more) ble_npl_callout_reset(&aud_callout, 0);
+    int64_t now = esp_timer_get_time();
+    if (aud_thr_at && now - aud_thr_at >= 1000000) {
+        int kbps = (int)(aud_bytes * 8 / 1000);
+        ESP_LOGI(TAG, "ble thr kbps=%d", kbps);
+        aud_bytes = 0;
+        aud_thr_at = now;
+    } else if (!aud_thr_at) aud_thr_at = now;
+}
+
+void ble_audio_send(const uint8_t *pkt, int n)
+{
+    if (!pkt || n <= 0 || n > AUD_CAP || !aud_slot) return;
+    portENTER_CRITICAL(&aud_mux);
+    if (aud_n < AUD_SLOTS) {
+        memcpy(aud_slot[aud_w], pkt, (size_t)n);
+        aud_len[aud_w] = (uint8_t)n;
+        aud_w = (uint8_t)((aud_w + 1) % AUD_SLOTS);
+        aud_n++;
+    }
+    portEXIT_CRITICAL(&aud_mux);
+    if (aud_ready) ble_npl_callout_reset(&aud_callout, 0);
+}
+
+static int aud_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)attr;
+    (void)arg;
+    if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) return 0;
+    uint8_t d[256];
+    uint16_t n = 0;
+    ble_hs_mbuf_to_flat(ctxt->om, d, sizeof d, &n);
+    aud_conn = conn;
+    talk_down(d, n);
+    return 0;
+}
+
+static void ble_fast_link(uint16_t conn)
+{
+    int phy = ble_gap_set_prefered_le_phy(conn, BLE_GAP_LE_PHY_2M_MASK, BLE_GAP_LE_PHY_2M_MASK, 0);
+    int dle = ble_gap_set_data_len(conn, 251, 2120);
+    ESP_LOGI(TAG, "ble fast phy rc=%d dle rc=%d mtu %u", phy, dle, (unsigned)ble_att_mtu(conn));
 }
 
 #define HOST_INPUT(id, handle) /* an input report of the computer's service, with its reference (id, input) */             \
@@ -964,6 +1056,11 @@ static const struct ble_gatt_svc_def services[] = {
      .characteristics = (struct ble_gatt_chr_def[]){
          {.uuid = &NUS_RX.u, .access_cb = nus_access, .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP},
          {.uuid = &NUS_TX.u, .access_cb = nus_access, .val_handle = &nus_tx, .flags = BLE_GATT_CHR_F_NOTIFY},
+         {0}}},
+    {.type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = &AUD.u,
+     .characteristics = (struct ble_gatt_chr_def[]){
+         {.uuid = &AUD_TX.u, .access_cb = aud_access, .val_handle = &aud_tx, .flags = BLE_GATT_CHR_F_NOTIFY},
+         {.uuid = &AUD_RX.u, .access_cb = aud_access, .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP},
          {0}}},
     {0},
 };
@@ -1116,6 +1213,7 @@ static void phone_take(uint16_t conn)
     q_n = 0, fetching = false;
     ESP_LOGI(TAG, "connected");
     ble_gattc_exchange_mtu(b.conn, NULL, NULL);
+    ble_fast_link(b.conn);
     ble_gap_security_initiate(b.conn); /* bonded: just encrypts; new: the pairing dialog on the phone */
     advertise();                       /* the debug page may still come */
 }
@@ -1271,6 +1369,7 @@ static int gap_event(struct ble_gap_event *e, void *arg)
             advertise();
             break;
         }
+        ble_fast_link(e->connect.conn_handle);
         pending = e->connect.conn_handle; /* the phone, unless it turns out to be the debug page */
         ble_npl_callout_reset(&claim, ble_npl_time_ms_to_ticks32(4000));
         advertise();
@@ -1364,6 +1463,9 @@ static int gap_event(struct ble_gap_event *e, void *arg)
                 nus_drop_locked();
                 portEXIT_CRITICAL(&nus_mux);
             }
+        }
+        if (e->subscribe.attr_handle == aud_tx) {
+            aud_conn = e->subscribe.cur_notify ? e->subscribe.conn_handle : BLE_HS_CONN_HANDLE_NONE;
         }
         break;
     }
@@ -1609,6 +1711,9 @@ void ble_start(void)
     uuid(&NUS, "6e400001-b5a3-f393-e0a9-e50e24dcca9e");
     uuid(&NUS_RX, "6e400002-b5a3-f393-e0a9-e50e24dcca9e"); /* Gadgetbridge writes here */
     uuid(&NUS_TX, "6e400003-b5a3-f393-e0a9-e50e24dcca9e"); /* we notify; Gadgetbridge calls this RX */
+    uuid(&AUD, "50495054-414c-4b31-0000-000000000001");
+    uuid(&AUD_TX, "50495054-414c-4b31-0000-000000000002");
+    uuid(&AUD_RX, "50495054-414c-4b31-0000-000000000003");
     crash_stage("ble:init");
     ESP_LOGI(TAG, "BLE init: internal free %u dma %u largest %u",
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
@@ -1631,6 +1736,9 @@ void ble_start(void)
     ble_npl_callout_init(&claim, nimble_port_get_dflt_eventq(), claim_phone, NULL);
     ble_npl_callout_init(&key_up, nimble_port_get_dflt_eventq(), key_release_cb, NULL);
     ble_npl_callout_init(&nus_tx_callout, nimble_port_get_dflt_eventq(), nus_drain, NULL);
+    ble_npl_callout_init(&aud_callout, nimble_port_get_dflt_eventq(), aud_drain, NULL);
+    if (!aud_slot) aud_slot = heap_caps_malloc(AUD_SLOTS * AUD_CAP, MALLOC_CAP_SPIRAM);
+    aud_ready = aud_slot != NULL;
     ble_npl_callout_init(&doze_call, nimble_port_get_dflt_eventq(), doze_apply, NULL);
     ble_npl_callout_init(&radio_call, nimble_port_get_dflt_eventq(), radio_apply, NULL);
     ble_npl_callout_init(&act_call, nimble_port_get_dflt_eventq(), act_apply, NULL);

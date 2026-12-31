@@ -63,6 +63,7 @@ void pip_note(void);                              /* a new notification: a pile 
 void pip_get_info(pip_info_t *out);
 const char *pip_mood_name(int mood);
 void pip_react(int mood, float secs, const char *name); /* show a mood for a while, e.g. when the timer rings */
+void pip_talking(bool on); /* eyes bob while the speaker plays a reply */
 void pip_glance(float x, float y, float secs);         /* look at a screen point for a while (0 secs: stop) */
 void pip_on_swipe(void (*cb)(int dir));                  /* a quick horizontal flick on the face: dir -1 left, +1 right */
 int pip_find_mood(const char *name); /* -1 if unknown */
