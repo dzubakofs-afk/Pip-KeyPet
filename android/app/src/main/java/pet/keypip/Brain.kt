@@ -12,6 +12,7 @@ data class Reply(
     val gesture: String = "",
     val memory: MemoryDelta = MemoryDelta(),
     val speak: String = text,
+    val action: MindAction = MindAction(),
 )
 
 interface Brain {

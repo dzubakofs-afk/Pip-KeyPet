@@ -637,6 +637,7 @@ fun SettingsScreen(
     onReset: () -> Unit,
     onAbout: () -> Unit = {},
     onMute: () -> Unit = {},
+    onNeural: () -> Unit = {},
 ) {
     Screen("Настройки") {
         CardBox {
@@ -659,7 +660,12 @@ fun SettingsScreen(
             AccButton(if (s.mute) "Включить звук Пипа" else "Выключить звук Пипа", onMute)
             SettingSwitch(Icons.Filled.VolumeUp, "Звук зарядки", s.chime, onChime)
         }
-        TalkSettings()
+        CardBox {
+            Text("Нейронка", style = MaterialTheme.typography.titleMedium)
+            Text("Ключи, голос, память и умения Пипа собраны на отдельном экране.", color = Dim, modifier = Modifier.padding(top = 6.dp))
+            Spacer(Modifier.height(8.dp))
+            AccButton("Открыть нейронку", onNeural)
+        }
         CardBox {
             Text("Сон и питание", style = MaterialTheme.typography.titleMedium)
             Row(Modifier.padding(top = 8.dp)) {

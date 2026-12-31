@@ -199,7 +199,12 @@ internal fun Root(hub: PipHub, activity: ComponentActivity) {
                     { hub.send(Protocol.op("link", mapOf("i" to "0", "url" to it))) },
                     { hub.send(Protocol.op("reset")) },
                     { nav.navigate("about") },
-                    { hub.send(Protocol.set(mapOf("mute" to if (hub.state.mute) 0 else 1))) })
+                    { hub.send(Protocol.set(mapOf("mute" to if (hub.state.mute) 0 else 1))) },
+                    { nav.navigate("neural") })
+            }
+            composable("neural") {
+                if (tick < 0) return@composable
+                NeuralScreen()
             }
             composable("about") {
                 if (tick < 0) return@composable
@@ -295,7 +300,6 @@ private fun num(json: String, key: String): Double? {
 
 class PipService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
-    companion object { @Volatile var loop = false }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val ch = "pip"
         val nm = getSystemService(NotificationManager::class.java)
@@ -311,7 +315,9 @@ class PipService : Service() {
         try { hub.start() } catch (_: SecurityException) { }
         app.talk.attach()
         app.talk.watchIdle()
+        PipAlarms.reschedule(this)
         hub.note("talk service: started")
+        mindLoop(app)
         if (!loop) {
             loop = true
             Thread {
@@ -328,6 +334,55 @@ class PipService : Service() {
         val zone = TimeZone.getDefault().rawOffset / 60000
         (application as PipApp).hub.send(Protocol.op("time", mapOf("unix" to (System.currentTimeMillis() / 1000).toString(), "tz" to zone.toString())))
         return START_STICKY
+    }
+
+    private fun mindLoop(app: PipApp) {
+        if (mind) return
+        mind = true
+        Thread {
+            while (mind) {
+                try { Thread.sleep(60_000) } catch (_: InterruptedException) { break }
+                try { tickMind(app) } catch (_: Exception) { }
+            }
+        }.start()
+    }
+
+    private fun tickMind(app: PipApp) {
+        val cfg = PipMind.cfg(app)
+        val cal = java.util.Calendar.getInstance()
+        val hour = cal.get(java.util.Calendar.HOUR_OF_DAY)
+        if (PipMind.quiet(hour, cfg.quietFrom, cfg.quietTo)) return
+        if (app.hub.phase != Phase.Connected) return
+        val prefs = getSharedPreferences("pip", MODE_PRIVATE)
+        val day = PipMind.dayKey()
+        if (prefs.getString("nn_day", "") != day) prefs.edit().putString("nn_day", day).putInt("nn_pro_n", 0).putInt("nn_walk_n", 0).apply()
+        val used = prefs.getInt("nn_pro_n", 0)
+        if (used >= cfg.proactivePerDay) return
+        if (cfg.walk && hour == cfg.walkHour && prefs.getInt("nn_walk_n", 0) < cfg.walkPerDay) {
+            val steps = app.hub.state.steps
+            val line = when {
+                steps < cfg.walkSteps -> "Мало шагов, пойдём гулять?"
+                steps > prefs.getInt("nn_best", 0) -> "Новый рекорд шагов, я горжусь."
+                else -> null
+            }
+            if (steps > prefs.getInt("nn_best", 0)) prefs.edit().putInt("nn_best", steps).apply()
+            if (line != null) {
+                prefs.edit().putInt("nn_walk_n", prefs.getInt("nn_walk_n", 0) + 1).putInt("nn_pro_n", used + 1).apply()
+                app.hub.send(Protocol.op("remind", mapOf("text" to line)))
+                app.talk.proactive(line, if (steps < cfg.walkSteps) "sad" else "happy")
+                app.hub.note("talk service: walk")
+            }
+        }
+        if (cfg.diary && hour == cfg.diaryHour && prefs.getString("nn_diary_day", "") != day) {
+            prefs.edit().putString("nn_diary_day", day).putInt("nn_pro_n", prefs.getInt("nn_pro_n", 0) + 1).apply()
+            app.talk.proactive("Как прошёл день?", "curious")
+            app.hub.note("talk service: diary")
+        }
+    }
+
+    companion object {
+        @Volatile var loop = false
+        @Volatile var mind = false
     }
 }
 
@@ -439,6 +494,7 @@ class PipNotes : NotificationListenerService() {
             val title = sbn.notification.extras.getCharSequence("android.title")?.toString() ?: ""
             val text = sbn.notification.extras.getCharSequence("android.text")?.toString() ?: ""
             val app = packageManager.getApplicationLabel(packageManager.getApplicationInfo(sbn.packageName, 0)).toString()
+            PipNotesStore.add(this, app, title, text)
             (application as PipApp).hub.send(Protocol.op("notify", mapOf("app" to app, "title" to title, "body" to text)))
         } catch (_: Exception) { }
     }

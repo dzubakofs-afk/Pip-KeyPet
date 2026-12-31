@@ -108,7 +108,7 @@ void pip_dev_init(pip_dev_t *d)
     d->click = 1;
     d->privacy = 1;
     d->bat = -1;
-    snprintf(d->fw, sizeof d->fw, "1.7.2");
+    snprintf(d->fw, sizeof d->fw, "1.8.0");
     snprintf(d->mood, sizeof d->mood, "content");
     snprintf(d->crash, sizeof d->crash, "питание");
 }
@@ -141,6 +141,7 @@ int pip_dev_apply(pip_dev_t *d, const pip_cmd_t *c)
     if (!strcmp(c->op, "weather")) { snprintf(d->loc, sizeof d->loc, "%s", c->loc); return 1; }
     if (!strcmp(c->op, "time") || !strcmp(c->op, "notify") || !strcmp(c->op, "link")) return 1;
     if (!strcmp(c->op, "ptt") || !strcmp(c->op, "say") || !strcmp(c->op, "oops")) return 1;
+    if (!strcmp(c->op, "remind") || !strcmp(c->op, "sleep")) return 1;
     if (!strcmp(c->op, "reset")) {
         int snake = d->snake, mine = d->mine, bat = d->bat, chg = d->chg, heap = d->heap, maze = d->maze;
         char mood[24], fw[16], crash[64];
