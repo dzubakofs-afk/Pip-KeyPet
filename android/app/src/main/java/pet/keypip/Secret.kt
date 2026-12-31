@@ -17,14 +17,24 @@ object Secret {
     fun save(ctx: Context, plain: String) {
         val prefs = ctx.getSharedPreferences("pip", Context.MODE_PRIVATE)
         if (plain.isBlank()) {
-            prefs.edit().remove("gk").apply()
+            prefs.edit().remove("gk").remove("gk_at").apply()
             return
         }
         val c = Cipher.getInstance("AES/GCM/NoPadding")
         c.init(Cipher.ENCRYPT_MODE, key())
         val packed = c.iv + c.doFinal(plain.toByteArray(Charsets.UTF_8))
-        prefs.edit().putString("gk", Base64.encodeToString(packed, Base64.NO_WRAP)).apply()
+        prefs.edit()
+            .putString("gk", Base64.encodeToString(packed, Base64.NO_WRAP))
+            .putLong("gk_at", System.currentTimeMillis())
+            .apply()
     }
+
+    fun clear(ctx: Context) {
+        ctx.getSharedPreferences("pip", Context.MODE_PRIVATE).edit().remove("gk").remove("gk_at").apply()
+    }
+
+    fun savedAt(ctx: Context): Long =
+        ctx.getSharedPreferences("pip", Context.MODE_PRIVATE).getLong("gk_at", 0L)
 
     fun load(ctx: Context): String {
         val raw = ctx.getSharedPreferences("pip", Context.MODE_PRIVATE).getString("gk", null) ?: return ""

@@ -494,7 +494,7 @@ class PipHub(private val app: Context) : PipLink {
 
     private fun setPhase(p: Phase) { phase = p; phaseHeard(p) }
 
-    private fun note(s: String) {
+    fun note(s: String) {
         log = (log + "\n" + s).lines().takeLast(24).joinToString("\n")
         phaseHeard(phase)
     }

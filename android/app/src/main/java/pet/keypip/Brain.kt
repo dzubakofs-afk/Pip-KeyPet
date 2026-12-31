@@ -31,16 +31,29 @@ class GigaChatBrain(private val authKey: String, private val base: String) : Bra
     private var tokenUntil = 0L
 
     override fun answer(history: List<Pair<String, String>>, user: String): Reply {
-        val access = token()
         val messages = JSONArray()
         messages.put(JSONObject().put("role", "system").put("content", SYSTEM))
         for ((role, text) in history.takeLast(6)) messages.put(JSONObject().put("role", role).put("content", text))
         messages.put(JSONObject().put("role", "user").put("content", user))
         val body = JSONObject().put("model", "GigaChat").put("messages", messages).put("temperature", 0.6).toString()
         val root = base.trimEnd('/')
-        val raw = post("$root/api/v1/chat/completions", body, "Bearer $access", "application/json")
+        val raw = try {
+            post("$root/api/v1/chat/completions", body, "Bearer ${token()}", "application/json")
+        } catch (e: TalkHttp) {
+            if (e.code != 401) throw e
+            token = ""
+            tokenUntil = 0
+            post("$root/api/v1/chat/completions", body, "Bearer ${token()}", "application/json")
+        }
         val text = JSONObject(raw).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
         return split(text)
+    }
+
+    fun check(): String {
+        token = ""
+        tokenUntil = 0
+        token()
+        return "Работает"
     }
 
     private fun token(): String {
@@ -72,10 +85,7 @@ class GigaChatBrain(private val authKey: String, private val base: String) : Bra
         val code = c.responseCode
         val stream = if (code in 200..299) c.inputStream else c.errorStream
         val text = stream?.bufferedReader()?.readText().orEmpty()
-        if (code !in 200..299) throw TalkFail(when (code) {
-            401, 403 -> "GigaChat не принял ключ. Проверьте ключ в настройках."
-            else -> "GigaChat ответил ошибкой $code."
-        })
+        if (code !in 200..299) throw TalkHttp(code, text.take(80))
         return text
     }
 
@@ -99,3 +109,23 @@ class GigaChatBrain(private val authKey: String, private val base: String) : Bra
 }
 
 class TalkFail(val why: String) : Exception(why)
+class TalkHttp(val code: Int, body: String) : Exception("HTTP $code $body")
+
+fun talkWhy(e: Exception): String = when (e) {
+    is TalkFail -> e.why
+    is TalkHttp -> when (e.code) {
+        401, 403 -> "Ключ не принят (${e.code})"
+        402 -> "Закончились токены"
+        429 -> "Слишком много запросов"
+        else -> "GigaChat ответил ${e.code}: ${e.message?.substringAfter(' ')?.take(60).orEmpty()}"
+    }
+    is javax.net.ssl.SSLHandshakeException, is java.security.cert.CertificateException -> "Ошибка сертификата GigaChat"
+    is java.net.SocketTimeoutException -> "GigaChat не ответил вовремя"
+    is java.net.UnknownHostException -> "Нет интернета"
+    else -> {
+        val msg = e.message.orEmpty()
+        if (msg.contains("Certificate", true) || msg.contains("Trust anchor", true) || e.cause is javax.net.ssl.SSLHandshakeException)
+            "Ошибка сертификата GigaChat"
+        else "${e.javaClass.simpleName}: ${msg.take(80)}"
+    }
+}
