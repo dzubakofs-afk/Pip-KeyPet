@@ -8,13 +8,16 @@ import android.speech.tts.UtteranceProgressListener
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -31,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -132,11 +136,10 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
             stream(voice)
             hub.send(Protocol.op("say", mapOf("mood" to reply.mood, "gest" to reply.gesture)))
             status = "Нажмите и держите, чтобы говорить"
-        } catch (e: TalkFail) {
-            fail(e.why)
         } catch (e: Exception) {
-            val why = e.message.orEmpty()
-            fail(if (why.contains("Unable to resolve") || why.contains("failed to connect")) "Нет интернета." else "Не получилось ответить.")
+            val why = talkWhy(e)
+            hub.note("разговор: $why")
+            fail(why)
         } finally {
             busy = false
         }
@@ -338,18 +341,65 @@ fun TalkSettings() {
     val prefs = ctx.getSharedPreferences("pip", Context.MODE_PRIVATE)
     var key by remember { mutableStateOf("") }
     var base by remember { mutableStateOf(prefs.getString("giga", "https://gigachat.devices.sberbank.ru") ?: "") }
-    var saved by remember { mutableStateOf(Secret.present(ctx)) }
+    var saved by remember { mutableStateOf(Secret.load(ctx)) }
+    var hint by remember { mutableStateOf("") }
+    var check by remember { mutableStateOf("") }
     CardBox {
         Text("Разговор", style = MaterialTheme.typography.titleMedium)
-        Text(if (saved) "Ключ GigaChat сохранён" else "Ключа нет: ответы будут учебные, без сети", color = Dim, modifier = Modifier.padding(top = 6.dp))
+        if (saved.isNotBlank()) {
+            Row(Modifier.padding(top = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Box(Modifier.size(10.dp).clip(CircleShape).background(Color(0xFF3DDC84)))
+                Text("Ключ подключён", color = Ink, modifier = Modifier.padding(start = 8.dp))
+            }
+            Text(GigaKey.mask(saved), color = Dim, modifier = Modifier.padding(top = 4.dp))
+            GigaKey.clientId(saved)?.let { Text("Client ID $it", color = Dim, modifier = Modifier.padding(top = 2.dp)) }
+            val at = Secret.savedAt(ctx)
+            if (at > 0) Text(
+                "Сохранён " + java.text.SimpleDateFormat("d MMMM yyyy, HH:mm", java.util.Locale("ru")).format(java.util.Date(at)),
+                color = Dim,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        } else {
+            Text("Ключа нет: ответы будут учебные, без сети", color = Dim, modifier = Modifier.padding(top = 6.dp))
+        }
         OutlinedTextField(key, { key = it }, label = { Text("Ключ авторизации GigaChat") }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true)
         OutlinedTextField(base, { base = it }, label = { Text("Адрес сервера") }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true)
+        if (hint.isNotBlank()) Text(hint, color = Acc, modifier = Modifier.padding(top = 6.dp))
+        if (check.isNotBlank()) Text(check, color = Ink, modifier = Modifier.padding(top = 6.dp))
         Spacer(Modifier.height(8.dp))
         AccButton("Сохранить ключ") {
-            Secret.save(ctx, key.trim())
+            val why = GigaKey.problem(key)
+            if (why != null) hint = why
+            else {
+            val clean = GigaKey.clean(key)
+            Secret.save(ctx, clean)
             prefs.edit().putString("giga", base.trim()).apply()
             key = ""
-            saved = Secret.present(ctx)
+            hint = ""
+            check = ""
+            saved = Secret.load(ctx)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        AccButton("Проверить ключ") {
+            val current = Secret.load(ctx)
+            if (current.isBlank()) check = "Сначала сохраните ключ"
+            else {
+            check = "Проверяю…"
+            thread {
+                val result = try {
+                    GigaChatBrain(current, base.ifBlank { "https://gigachat.devices.sberbank.ru" }).check()
+                } catch (e: Exception) { talkWhy(e) }
+                android.os.Handler(android.os.Looper.getMainLooper()).post { check = result }
+            }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        AccButton("Удалить ключ") {
+            Secret.clear(ctx)
+            saved = ""
+            check = ""
+            hint = ""
         }
     }
 }
