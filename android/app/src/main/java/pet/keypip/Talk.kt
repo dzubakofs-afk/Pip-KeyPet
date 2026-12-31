@@ -153,7 +153,7 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
 
     private fun prefsBase(): String =
         app.getSharedPreferences("pip", Context.MODE_PRIVATE).getString("giga", null)?.ifBlank { null }
-            ?: "https://gigachat.devices.sberbank.ru"
+            ?: GigaUrl.DEFAULT
 
     private fun recognize(samples: ShortArray): String {
         val dir = File(app.filesDir, "vosk-model-small-ru")
@@ -340,7 +340,7 @@ fun TalkSettings() {
     val ctx = LocalContext.current
     val prefs = ctx.getSharedPreferences("pip", Context.MODE_PRIVATE)
     var key by remember { mutableStateOf("") }
-    var base by remember { mutableStateOf(prefs.getString("giga", "https://gigachat.devices.sberbank.ru") ?: "") }
+    var base by remember { mutableStateOf(GigaUrl.migrate(prefs.getString("giga", GigaUrl.DEFAULT))) }
     var saved by remember { mutableStateOf(Secret.load(ctx)) }
     var hint by remember { mutableStateOf("") }
     var check by remember { mutableStateOf("") }
@@ -373,7 +373,7 @@ fun TalkSettings() {
             else {
             val clean = GigaKey.clean(key)
             Secret.save(ctx, clean)
-            prefs.edit().putString("giga", base.trim()).apply()
+            prefs.edit().putString("giga", GigaUrl.migrate(base)).apply()
             key = ""
             hint = ""
             check = ""
@@ -388,7 +388,7 @@ fun TalkSettings() {
             check = "Проверяю…"
             thread {
                 val result = try {
-                    GigaChatBrain(current, base.ifBlank { "https://gigachat.devices.sberbank.ru" }).check()
+                    GigaChatBrain(current, GigaUrl.migrate(base)).check()
                 } catch (e: Exception) { talkWhy(e) }
                 android.os.Handler(android.os.Looper.getMainLooper()).post { check = result }
             }

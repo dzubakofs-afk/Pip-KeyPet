@@ -36,14 +36,14 @@ class GigaChatBrain(private val authKey: String, private val base: String) : Bra
         for ((role, text) in history.takeLast(6)) messages.put(JSONObject().put("role", role).put("content", text))
         messages.put(JSONObject().put("role", "user").put("content", user))
         val body = JSONObject().put("model", "GigaChat").put("messages", messages).put("temperature", 0.6).toString()
-        val root = base.trimEnd('/')
+        val url = GigaUrl.chat(base)
         val raw = try {
-            post("$root/api/v1/chat/completions", body, "Bearer ${token()}", "application/json")
+            post(url, body, "Bearer ${token()}", "application/json")
         } catch (e: TalkHttp) {
             if (e.code != 401) throw e
             token = ""
             tokenUntil = 0
-            post("$root/api/v1/chat/completions", body, "Bearer ${token()}", "application/json")
+            post(url, body, "Bearer ${token()}", "application/json")
         }
         val text = JSONObject(raw).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
         return split(text)
@@ -52,7 +52,8 @@ class GigaChatBrain(private val authKey: String, private val base: String) : Bra
     fun check(): String {
         token = ""
         tokenUntil = 0
-        token()
+        val access = token()
+        get(GigaUrl.models(base), "Bearer $access")
         return "Работает"
     }
 
@@ -71,21 +72,43 @@ class GigaChatBrain(private val authKey: String, private val base: String) : Bra
         return token
     }
 
-    private fun post(url: String, body: String, auth: String, type: String, rquid: Boolean = false): String {
+    private fun post(url: String, body: String, auth: String, type: String, rquid: Boolean = false): String =
+        call("POST", url, body, auth, type, rquid)
+
+    private fun get(url: String, auth: String): String = call("GET", url, null, auth, null, false)
+
+    private fun call(method: String, url: String, body: String?, auth: String, type: String?, rquid: Boolean): String {
+        var last: TalkHttp? = null
+        val pauses = longArrayOf(0, 500, 1000)
+        for (pause in pauses) {
+            if (pause > 0) Thread.sleep(pause)
+            try {
+                return once(method, url, body, auth, type, rquid)
+            } catch (e: TalkHttp) {
+                last = e
+                if (e.code !in setOf(429, 500, 502, 503, 504)) throw e
+            }
+        }
+        throw last ?: TalkFail("GigaChat не ответил")
+    }
+
+    private fun once(method: String, url: String, body: String?, auth: String, type: String?, rquid: Boolean): String {
         val c = URL(url).openConnection() as HttpURLConnection
-        c.requestMethod = "POST"
+        c.requestMethod = method
         c.connectTimeout = 15000
         c.readTimeout = 30000
-        c.doOutput = true
         c.setRequestProperty("Authorization", auth)
-        c.setRequestProperty("Content-Type", type)
         c.setRequestProperty("Accept", "application/json")
+        if (type != null) c.setRequestProperty("Content-Type", type)
         if (rquid) c.setRequestProperty("RqUID", UUID.randomUUID().toString())
-        c.outputStream.use { it.write(body.toByteArray()) }
+        if (body != null) {
+            c.doOutput = true
+            c.outputStream.use { it.write(body.toByteArray()) }
+        }
         val code = c.responseCode
         val stream = if (code in 200..299) c.inputStream else c.errorStream
         val text = stream?.bufferedReader()?.readText().orEmpty()
-        if (code !in 200..299) throw TalkHttp(code, text.take(80))
+        if (code !in 200..299) throw TalkHttp(code, text)
         return text
     }
 
@@ -109,7 +132,22 @@ class GigaChatBrain(private val authKey: String, private val base: String) : Bra
 }
 
 class TalkFail(val why: String) : Exception(why)
-class TalkHttp(val code: Int, body: String) : Exception("HTTP $code $body")
+class TalkHttp(val code: Int, body: String) : Exception(shortHttp(code, body))
+
+fun shortHttp(code: Int, body: String): String {
+    val title = Regex("<title>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        .find(body)?.groupValues?.get(1)
+    val json = try {
+        val o = org.json.JSONObject(body)
+        o.optString("message").ifBlank { o.optString("error") }
+    } catch (_: Exception) { "" }
+    val text = (json.ifBlank { title } ?: body)
+        .replace(Regex("<[^>]+>"), " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+        .take(80)
+    return if (text.isBlank()) "GigaChat ответил $code" else "GigaChat ответил $code: $text"
+}
 
 fun talkWhy(e: Exception): String = when (e) {
     is TalkFail -> e.why
@@ -117,7 +155,7 @@ fun talkWhy(e: Exception): String = when (e) {
         401, 403 -> "Ключ не принят (${e.code})"
         402 -> "Закончились токены"
         429 -> "Слишком много запросов"
-        else -> "GigaChat ответил ${e.code}: ${e.message?.substringAfter(' ')?.take(60).orEmpty()}"
+        else -> e.message ?: "GigaChat ответил ${e.code}"
     }
     is javax.net.ssl.SSLHandshakeException, is java.security.cert.CertificateException -> "Ошибка сертификата GigaChat"
     is java.net.SocketTimeoutException -> "GigaChat не ответил вовремя"
