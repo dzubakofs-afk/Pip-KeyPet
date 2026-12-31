@@ -60,6 +60,10 @@ class PipApp : Application() {
     override fun onCreate() {
         super.onCreate()
         hub = PipHub(this)
+        val prefs = getSharedPreferences("pip", MODE_PRIVATE)
+        val saved = prefs.getString("giga", null)
+        val migrated = GigaUrl.migrate(saved)
+        if (saved != migrated) prefs.edit().putString("giga", migrated).apply()
     }
 }
 
