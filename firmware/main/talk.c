@@ -80,7 +80,7 @@ static void enter(int st)
     else if (st == ST_TALK) face(PIP_HAPPY, 30.0f, "talk");
     else if (st == ST_ERR) {
         face(PIP_SAD, 2.5f, "talkerr");
-        voice_say(VOICE_SAD);
+        voice_say_why(VOICE_SAD, "talk-fail");
     } else {
         ui_lock();
         pip_talking(false);
@@ -103,6 +103,10 @@ static void note_cancel(void)
     ESP_LOGI(TAG, "ptt cancel sid=%u", sid);
 }
 
+static int16_t talk_last;
+static uint32_t talk_peak;
+static bool talk_logged;
+
 static void hush(void)
 {
     portENTER_CRITICAL(&mux);
@@ -110,6 +114,8 @@ static void hush(void)
     down_end = false;
     primed = false;
     pcm_have = 0;
+    talk_last = 0;
+    adpcm_reset(&dec);
     portEXIT_CRITICAL(&mux);
     ui_lock();
     pip_talking(false);
@@ -162,7 +168,7 @@ void ptt_hold(bool on)
         up_seq = 0;
         listen_at = esp_timer_get_time();
         enter(ST_LISTEN);
-        voice_say(VOICE_BEEP);
+        if (voice_ptt_sound()) voice_say_why(VOICE_BEEP, "ptt");
         send_pkt(1, NULL, 0);
         note_up();
         ESP_LOGI(TAG, "ptt start sid=%u", sid);
@@ -206,6 +212,9 @@ void talk_down(const uint8_t *pkt, int n)
         down_bytes = 0;
         underruns = 0;
         adpcm_reset(&dec);
+        talk_last = 0;
+        talk_peak = 0;
+        talk_logged = false;
         portEXIT_CRITICAL(&mux);
         if (state == ST_THINK) enter(ST_TALK);
     }
@@ -230,7 +239,9 @@ bool talk_pull(int16_t *out, int n)
     int filled = 0;
     while (filled < n) {
         if (pcm_have) {
-            out[filled++] = pcm_hold[2 - pcm_have];
+            int16_t s = pcm_hold[2 - pcm_have];
+            out[filled++] = s;
+            talk_last = s;
             pcm_have--;
             continue;
         }
@@ -253,6 +264,14 @@ bool talk_pull(int16_t *out, int n)
         if (!got) {
             if (ended) {
                 while (filled < n) out[filled++] = 0;
+                int peak = 0;
+                voice_talk_gain(out, n, &peak);
+                if ((uint32_t)peak > talk_peak) talk_peak = (uint32_t)peak;
+                {
+                    int gain = (int)(voice_volume() * 100.0f + 0.5f);
+                    ESP_LOGI(TAG, "talk play gain=%d peak=%u mute=%d", gain, (unsigned)talk_peak, voice_muted() ? 1 : 0);
+                    talk_logged = true;
+                }
                 ESP_LOGI(TAG, "audio down bytes=%u underruns=%u", (unsigned)down_bytes, (unsigned)underruns);
                 int mood = reply_mood[0] ? pip_find_mood(reply_mood) : PIP_HAPPY;
                 if (mood < 0) mood = PIP_HAPPY;
@@ -266,12 +285,23 @@ bool talk_pull(int16_t *out, int n)
                 return false;
             }
             underruns++;
-            out[filled++] = 0;
+            /* a gap used to drop to zero and click; hold the last sample and ease it down */
+            talk_last = (int16_t)(talk_last * 3 / 4);
+            out[filled++] = talk_last;
             continue;
         }
         pcm_hold[0] = 0;
         adpcm_decode(&dec, &b, 1, pcm_hold);
         pcm_have = 2;
+        talk_last = pcm_hold[1];
+    }
+    int peak = 0;
+    voice_talk_gain(out, n, &peak);
+    if ((uint32_t)peak > talk_peak) talk_peak = (uint32_t)peak;
+    if (!talk_logged && primed) {
+        /* first audible block: the rest of the peak is logged when the stream ends */
+        talk_logged = true;
+        ESP_LOGI(TAG, "talk play gain=%d peak=%d mute=%d", (int)(voice_volume() * 100.0f + 0.5f), peak, voice_muted() ? 1 : 0);
     }
     return true;
 }

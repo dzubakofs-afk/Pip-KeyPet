@@ -17,6 +17,7 @@ data class PipState(
     val vol: Int = 70,
     val mute: Boolean = false,
     val click: Boolean = true,
+    val pttSound: Boolean = true,
     val snake: Int = 0,
     val mine: Int = 0,
     val tetris: Int = 0,
@@ -58,7 +59,7 @@ object Protocol {
             fw = s("fw", "1.6.8"), mood = s("mood", "content"), react = s("react", ""),
             bat = i("bat", -1), chg = i("chg", 0) != 0, bright = i("bright", 80), power = i("power", 30),
             eco = i("eco", 0) != 0, chime = i("chime", 1) != 0, theme = i("theme", 1), menu = i("menu", 2),
-            privacy = i("privacy", 1), vol = i("vol", 70), mute = i("mute", 0) != 0, click = i("click", 1) != 0,
+            privacy = i("privacy", 1), vol = i("vol", 70), mute = i("mute", 0) != 0, click = i("click", 1) != 0, pttSound = i("pttsnd", 1) != 0,
             snake = i("snake", 0), mine = i("mine", 0), maze = i("maze", 1), tetris = i("tetris", 0), heap = i("heap", 0),
             steps = i("steps", 0), up = i("up", 0),
             crash = s("crash", ""), loc = s("loc", ""),
@@ -134,6 +135,7 @@ class FakePip(var state: PipState = PipState()) {
                     vol = Protocol.intField(line, "vol")?.coerceIn(0, 100) ?: state.vol,
                     mute = if (has("mute")) Protocol.intField(line, "mute") != 0 else if (has("vol")) false else state.mute,
                     click = if (has("click")) Protocol.intField(line, "click") != 0 else state.click,
+                    pttSound = if (has("pttsnd")) Protocol.intField(line, "pttsnd") != 0 else state.pttSound,
                 )
                 return true
             }

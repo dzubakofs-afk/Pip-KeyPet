@@ -466,6 +466,7 @@ class PipHub(private val app: Context) : PipLink {
             eco = n("eco")?.let { it != 0 } ?: state.eco,
             chime = n("chime")?.let { it != 0 } ?: state.chime,
             click = n("click")?.let { it != 0 } ?: state.click,
+            pttSound = n("pttsnd")?.let { it != 0 } ?: state.pttSound,
         )
         heard(state)
     }

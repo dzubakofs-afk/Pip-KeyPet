@@ -37,6 +37,7 @@ data class MindCfg(
     val proactivePerDay: Int = 4,
     val replyMax: Int = 300,
     val stepGoal: Int = 6000,
+    val proactive: Boolean = true,
 )
 
 object PipMind {
@@ -63,6 +64,7 @@ object PipMind {
             proactivePerDay = p.getInt("nn_proactive", 4),
             replyMax = p.getInt("nn_reply", 300).coerceIn(80, 600),
             stepGoal = p.getInt("nn_goal", 6000),
+            proactive = p.getBoolean("nn_proactive_on", true),
         )
     }
 
@@ -80,7 +82,7 @@ object PipMind {
         val max = if (p.contains(WALK_MAX)) p.getInt(WALK_MAX, 2) else null
         val legacy = if (p.contains("nn_walk_n")) p.getInt("nn_walk_n", 2) else null
         val value = walkMaxFrom(max, legacy)
-        if (max == null) p.edit().putInt(WALK_MAX, value).apply()
+        if (max == null) p.edit()?.putInt(WALK_MAX, value)?.apply()
         return value
     }
 

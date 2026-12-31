@@ -44,6 +44,7 @@ static void fill(pip_dev_t *d)
     d->up = (int)(esp_timer_get_time() / 1000000);
     d->bright = settings_brightness(); /* the knob; the event reports the dimmed panel */
     d->click = shell_click();
+    d->pttsnd = voice_ptt_sound() ? 1 : 0;
     d->snake = snake_best();
     d->mine = mine_best();
     d->tetris = tetris_best();
@@ -55,7 +56,7 @@ static void fill(pip_dev_t *d)
     snprintf(d->react, sizeof d->react, "%s", in.reaction ? in.reaction : "");
     memset(d->fw, 0, sizeof d->fw);
     if (app && app->version[0]) memcpy(d->fw, app->version, sizeof d->fw - 1);
-    else memcpy(d->fw, "1.8.0", 5);
+    else memcpy(d->fw, "1.8.1", 5);
     memset(d->crash, 0, sizeof d->crash);
     if (pip_crash_text()) memcpy(d->crash, pip_crash_text(), sizeof d->crash - 1);
     if (weather_has() && weather_get() && weather_get()->loc[0]) {
@@ -76,6 +77,7 @@ static void push(const pip_dev_t *d)
     voice_set_volume(d->vol / 100.0f);
     voice_set_mute(d->mute);
     shell_set_click(d->click);
+    voice_set_ptt_sound(d->pttsnd);
     settings_ui_later(d->theme, d->menu);
     settings_save_later();
 }
@@ -120,10 +122,13 @@ void piplink_line(const char *line)
     fill(&d);
     if (!pip_dev_apply(&d, &c)) { ui_unlock(); ack(c.op, 0); return; }
     if (!strcmp(c.op, "find")) {
+        /* pip_wake only clears the dark flag. The panel task wakes the glass later, outside this lock. */
         pip_wake();
-        voice_say(VOICE_ALARM);
-        pip_react(PIP_SHOCKED, 3.0f, "found");
+        voice_find_start();
+        pip_react(PIP_SHOCKED, 3.5f, "found");
+        board_find_flash();
         ESP_LOGI("p1", "find");
+        ESP_LOGI("p1", "find beep n=3 vol=92 mute=%d saved=%d", voice_muted() ? 1 : 0, (int)(voice_volume() * 100.0f + 0.5f));
     }
     else if (!strcmp(c.op, "pet")) pip_meet();
     else if (!strcmp(c.op, "open") && c.id[0]) shell_open(c.id);
@@ -151,7 +156,7 @@ void piplink_line(const char *line)
         talk_fail();
     } else if (!strcmp(c.op, "remind")) {
         pip_wake();
-        voice_say(VOICE_BEEP);
+        voice_say_why(VOICE_BEEP, "remind");
         pip_react(PIP_CURIOUS, 4.0f, "remind");
         ESP_LOGI("p1", "remind");
     } else if (!strcmp(c.op, "sleep")) {

@@ -117,8 +117,14 @@ static void os_load(void)
 /* The owner's settings and profile (the badge, the QR links), kept in NVS: what the panel changes */
 static int bright = 80; /* the panel's full brightness, % */
 static volatile bool bright_changed; /* the panel task applies it */
+static volatile int find_flash; /* panel task pulses the glass; find itself never waits here */
 int settings_brightness(void) { return bright; }
 void settings_bright(int pct) { bright = pct < 10 ? 10 : pct > 100 ? 100 : pct, bright_changed = true; }
+void board_find_flash(void) { find_flash = 40; board_nudge(); }
+void voice_note(int sound, const char *why)
+{
+    ESP_LOGI("snd", "play id=%s why=%s", voice_name(sound), why && why[0] ? why : "ui");
+}
 
 void settings_save(void);
 void settings_save_later(void);
@@ -132,6 +138,7 @@ void settings_factory(void)
     shell_choose_menu(2);
     phone_set_privacy(1);
     voice_set_volume(0.7f);
+    voice_set_ptt_sound(true);
     shell_set_click(1);
     settings_save();
 }
@@ -154,6 +161,7 @@ void settings_save(void)
     nvs_set_u8(h, "vol", (uint8_t)(voice_volume() * 100.0f + 0.5f));
     nvs_set_u8(h, "mute", voice_muted() ? 1 : 0);
     nvs_set_u8(h, "click", (uint8_t)shell_click());
+    nvs_set_u8(h, "pttsnd", voice_ptt_sound() ? 1 : 0);
     nvs_set_i16(h, "snake", (int16_t)snake_best());
     nvs_set_i16(h, "mine", (int16_t)mine_best());
     nvs_set_i16(h, "tetris", (int16_t)tetris_best());
@@ -237,6 +245,10 @@ static void settings_load(void)
                     if (nvs_get_u8(h, "mute", &mute) == ESP_OK) voice_set_mute(mute != 0);
                 }
                 if (nvs_get_u8(h, "click", &click) == ESP_OK) shell_set_click(click);
+                {
+                    uint8_t pttsnd = 1;
+                    if (nvs_get_u8(h, "pttsnd", &pttsnd) == ESP_OK) voice_set_ptt_sound(pttsnd != 0);
+                }
             }
             {
                 int8_t menu = -1;
@@ -765,26 +777,52 @@ static void audio_task(void *arg)
     }
     esp_codec_dev_sample_info_t fs = {.sample_rate = AUDIO_RATE, .channel = 1, .bits_per_sample = 16};
     esp_codec_dev_open(spk, &fs);
-    esp_codec_dev_set_out_vol(spk, 70);
+    /* 70 left the reply quiet. The phone already normalizes; Pip's own volume is applied once in talk_pull. */
+    esp_codec_dev_set_out_vol(spk, 88);
     if (xTaskCreateWithCaps(mic_task, "mic", 4096, NULL, 4, &mic_th, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) ESP_LOGE(TAG, "task FAILED: mic"); /* было 3072, на плате оставалось 472 байта */ /* stack in PSRAM: this task never writes flash */
     static int16_t buf[256];
     bool open = true;
+    bool was_talk = false;
     audio_th = xTaskGetCurrentTaskHandle();
     for (;;) {
         if (talk_playing()) {
-            if (!open) open = true, esp_codec_dev_open(spk, &fs), esp_codec_dev_set_out_vol(spk, 70);
+            if (!open) {
+                open = true;
+                esp_codec_dev_open(spk, &fs);
+                esp_codec_dev_set_out_vol(spk, 88);
+                memset(buf, 0, sizeof buf);
+                esp_codec_dev_write(spk, buf, sizeof buf); /* a short silence hides the click of opening I2S */
+            }
+            was_talk = true;
             if (!talk_pull(buf, 256)) continue;
             esp_codec_dev_write(spk, buf, sizeof buf);
             continue;
         }
+        if (was_talk) {
+            was_talk = false;
+            if (open) {
+                memset(buf, 0, sizeof buf);
+                esp_codec_dev_write(spk, buf, sizeof buf);
+            }
+        }
         if (!voice_busy()) {
             /* an open I2S keeps the chip awake: shut it while dark and silent (and the mic, sharing it, is shut) */
-            if (open && !panel_want && !mic_on()) esp_codec_dev_close(spk), open = false;
+            if (open && !panel_want && !mic_on()) {
+                memset(buf, 0, sizeof buf);
+                esp_codec_dev_write(spk, buf, sizeof buf);
+                esp_codec_dev_close(spk), open = false;
+            }
             if (!panel_want && !open) ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));
             else vTaskDelay(pdMS_TO_TICKS(20));
             continue;
         }
-        if (!open) open = true, esp_codec_dev_open(spk, &fs), esp_codec_dev_set_out_vol(spk, 70);
+        if (!open) {
+            open = true;
+            esp_codec_dev_open(spk, &fs);
+            esp_codec_dev_set_out_vol(spk, 88);
+            memset(buf, 0, sizeof buf);
+            esp_codec_dev_write(spk, buf, sizeof buf);
+        }
         voice_render(buf, 256);
         esp_codec_dev_write(spk, buf, sizeof buf);
     }
@@ -931,6 +969,12 @@ static void panel_task(void *arg)
             }
             ESP_LOGI(TAG, "screen %s", !panel_lit ? "off" : panel_lit < 100 ? "dimmed" : "on");
             board_nudge();
+        }
+        if (find_flash > 0 && panel_lit) {
+            int pulse = (find_flash & 1) ? 100 : 20;
+            brightness(pulse);
+            find_flash--;
+            if (!find_flash) brightness(bright * panel_lit / 100);
         }
         if (!req) continue;
         int64_t t0 = esp_timer_get_time();

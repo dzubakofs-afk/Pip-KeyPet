@@ -33,7 +33,12 @@ static struct {
     const int16_t *clip;
     int clip_n, clip_i;
     float clip_gain;
-} v = {.rate = 16000, .volume = 0.8f, .pending = -1};
+    int find_left;       /* beeps still to play, including the one sounding now */
+    int find_wait;       /* samples of silence before the next search beep */
+    bool find;
+    bool ptt_sound;
+    const char *why;
+} v = {.rate = 16000, .volume = 0.8f, .pending = -1, .ptt_sound = true, .why = "ui"};
 
 static uint32_t next(uint32_t *s) { *s ^= *s << 13, *s ^= *s >> 17, *s ^= *s << 5; return *s; }
 static float rnd(float a, float b) { return a + (b - a) * (next(&v.rng) % 10000) / 10000.0f; }
@@ -126,7 +131,7 @@ static void compose(phrase_t *p, int sound)
     }
 }
 
-void voice_init(int rate) { v.rate = rate; v.i = v.cur.n = 0; v.rng = 0x1234567u; v.noise = 99; v.clip = NULL; v.clip_i = v.clip_n = 0; }
+void voice_init(int rate) { v.rate = rate; v.i = v.cur.n = 0; v.rng = 0x1234567u; v.noise = 99; v.clip = NULL; v.clip_i = v.clip_n = 0; v.find = false; v.find_left = 0; v.ptt_sound = true; v.why = "ui"; }
 static int forced_bat = -2; /* tests override the shell */
 static int forced_chg = -1;
 void voice_force_battery(int pct) { forced_bat = pct; }
@@ -143,10 +148,57 @@ static int voice_low_bat(void) /* speech stays quiet under 20% only while he is 
     if (forced_chg >= 0) ch = forced_chg != 0;
     return pct >= 0 && pct < 20 && !ch;
 }
-void voice_say(int sound)
+__attribute__((weak)) void voice_note(int sound, const char *why)
 {
-    if (voice_low_bat()) return;
-    if (sound >= 0 && sound < VOICE_COUNT) v.pending = sound;
+    (void)sound;
+    (void)why;
+}
+
+void voice_say_why(int sound, const char *why)
+{
+    if (sound < 0 || sound >= VOICE_COUNT) return;
+    if (!v.find && voice_low_bat()) return;
+    v.why = why && why[0] ? why : "ui";
+    v.pending = sound;
+}
+
+void voice_say(int sound) { voice_say_why(sound, v.find ? "find" : "ui"); }
+
+void voice_find_start(void)
+{
+    v.find = true;
+    v.find_left = 3;
+    v.find_wait = 0;
+    v.pending = VOICE_ALARM;
+    v.why = "find";
+}
+
+void voice_find_stop(void)
+{
+    v.find = false;
+    v.find_left = 0;
+    v.find_wait = 0;
+    if (v.pending == VOICE_ALARM) v.pending = -1;
+    v.i = v.cur.n;
+}
+
+bool voice_find_active(void) { return v.find; }
+void voice_set_ptt_sound(bool on) { v.ptt_sound = on; }
+bool voice_ptt_sound(void) { return v.ptt_sound; }
+
+void voice_talk_gain(int16_t *pcm, int n, int *peak)
+{
+    float g = v.muted ? 0.f : v.volume;
+    int hi = 0;
+    for (int i = 0; i < n; i++) {
+        int s = (int)(pcm[i] * g);
+        if (s > 32767) s = 32767;
+        if (s < -32768) s = -32768;
+        pcm[i] = (int16_t)s;
+        int a = s < 0 ? -s : s;
+        if (a > hi) hi = a;
+    }
+    if (peak) *peak = hi;
 }
 static void voice_clip_play(const int16_t *pcm, int n, float gain)
 {
@@ -175,8 +227,23 @@ const char *voice_name(int sound)
 
 bool voice_render(int16_t *out, int n)
 {
+    if (v.find && v.pending < 0 && v.i >= v.cur.n) {
+        if (v.find_wait > 0) v.find_wait -= n;
+        else if (v.find_left > 1) {
+            v.find_left--;
+            v.pending = VOICE_ALARM;
+            v.why = "find";
+            v.find_wait = v.rate; /* about a second of quiet between the three beeps */
+        } else v.find = false, v.find_left = 0;
+    }
     int sound = v.pending;
-    if (sound >= 0) { v.pending = -1; compose(&v.cur, sound); v.i = 0; v.t = 0; }
+    if (sound >= 0) {
+        v.pending = -1;
+        compose(&v.cur, sound);
+        v.i = 0;
+        v.t = 0;
+        voice_note(sound, v.why);
+    }
     bool loud = false;
     const float dt = 1.0f / v.rate;
     for (int k = 0; k < n; k++) {
@@ -205,7 +272,7 @@ bool voice_render(int16_t *out, int n)
             }
             v.t += dt;
         }
-        y *= (v.muted ? 0.f : v.volume) * 0.6f;
+        y *= (v.find ? 0.92f : (v.muted ? 0.f : v.volume)) * 0.6f;
         y = y / (1 + fabsf(y)); /* soft clip */
         {
             int s = (int)(y * 32000);
