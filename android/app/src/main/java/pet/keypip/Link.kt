@@ -68,23 +68,57 @@ class PipHub(private val app: Context) : PipLink {
     private var audRx: BluetoothGattCharacteristic? = null
 
     @SuppressLint("MissingPermission")
-    private fun askLink() {
-        val g = gatt ?: return
-        if (g.device.bondState != BluetoothDevice.BOND_BONDED) return
-        note("после шифрования прошу MTU и 2M PHY")
-        try { g.requestMtu(517) } catch (e: SecurityException) { note("mtu ${e.message}") }
-        if (Build.VERSION.SDK_INT >= 26) try {
-            g.setPreferredPhy(BluetoothDevice.PHY_LE_2M_MASK, BluetoothDevice.PHY_LE_2M_MASK, BluetoothDevice.PHY_OPTION_NO_PREFERRED)
-        } catch (e: Exception) { note("phy ${e.message}") }
-    }
-
-    @SuppressLint("MissingPermission")
     fun sendAudio(pkt: ByteArray) {
         val g = gatt ?: return
         val ch = audRx ?: return
-        ch.writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-        ch.value = pkt
-        try { g.writeCharacteristic(ch) } catch (e: SecurityException) { note("audio ${e.message}") }
+        gattQ.add("audio") {
+            ch.writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+            ch.value = pkt
+            try { g.writeCharacteristic(ch) } catch (e: SecurityException) { note("audio ${e.message}"); false }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun beginSetup(g: BluetoothGatt) {
+        if (setup) return
+        if (g.device.bondState != BluetoothDevice.BOND_BONDED) {
+            note("жду сопряжение, CCCD пока не пишу")
+            return
+        }
+        setup = true
+        note("очередь: MTU, затем CCCD по одному")
+        gattQ.add("mtu", 2000) {
+            try { g.requestMtu(517) } catch (e: SecurityException) { note("mtu ${e.message}"); false }
+        }
+        val audio = g.getService(AUD)?.getCharacteristic(AUD_TX)
+        if (audio != null) queueCccd(g, audio, "cccd audio")
+        val tx = g.getService(NUS)?.getCharacteristic(TX)
+        if (tx == null) { fail("нет TX"); return }
+        queueCccd(g, tx, "cccd nus")
+        gattQ.add("phy", 1500) {
+            if (Build.VERSION.SDK_INT < 26) return@add true
+            try {
+                g.setPreferredPhy(BluetoothDevice.PHY_LE_2M_MASK, BluetoothDevice.PHY_LE_2M_MASK, BluetoothDevice.PHY_OPTION_NO_PREFERRED)
+                true
+            } catch (e: Exception) { note("phy ${e.message}"); false }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun queueCccd(g: BluetoothGatt, ch: BluetoothGattCharacteristic, name: String) {
+        gattQ.add(name) {
+            if ((ch.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) == 0) {
+                note("$name: у характеристики нет NOTIFY")
+                return@add false
+            }
+            g.setCharacteristicNotification(ch, true)
+            val d = ch.getDescriptor(CCC)
+            if (d == null) { note("$name: нет CCCD"); return@add false }
+            d.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            val ok = try { g.writeDescriptor(d) } catch (e: SecurityException) { note("$name ${e.message}"); false }
+            if (!ok) note("$name: writeDescriptor вернул false")
+            ok
+        }
     }
 
     fun pushWeather(city: String) {
@@ -134,6 +168,9 @@ class PipHub(private val app: Context) : PipLink {
     private var bondReg = false
     private var refreshed = false
     private var proven = false
+    private var setup = false
+    private val main = Handler(Looper.getMainLooper())
+    private val gattQ = GattQueue({ ms, job -> main.postDelayed(job, ms) }, { note(it) }, { fail("GATT $it не выполнен") })
 
     private val bondRx = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
@@ -144,8 +181,9 @@ class PipHub(private val app: Context) : PipLink {
             note("bond ${d?.address} -> $st")
             if (st == BluetoothDevice.BOND_BONDING) setPhase(Phase.Bonding)
             if (st == BluetoothDevice.BOND_BONDED) {
-                askLink()
-                try { gatt?.discoverServices() } catch (e: SecurityException) { note("discover ${e.message}") }
+                val g = gatt
+                if (g != null && g.getService(NUS) != null) beginSetup(g)
+                else try { gatt?.discoverServices() } catch (e: SecurityException) { note("discover ${e.message}") }
             }
         }
     }
@@ -280,10 +318,8 @@ class PipHub(private val app: Context) : PipLink {
             }
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                 ready = false
-                /* MTU and PHY only after the link is encrypted. Right after connectGatt the controller is still pairing. */
-                if (g.device.bondState == BluetoothDevice.BOND_BONDED) {
-                    Handler(Looper.getMainLooper()).postDelayed({ if (g === gatt) askLink() }, 400)
-                }
+                setup = false
+                gattQ.clear()
                 try { g.discoverServices() } catch (e: SecurityException) { note("discover ${e.message}") }
             } else {
                 fail(if (status == 133) "соединение не вышло (133)" else "связь оборвалась, код $status")
@@ -294,6 +330,12 @@ class PipHub(private val app: Context) : PipLink {
             if (g !== gatt) return
             note("mtu $mtu status=$status")
             this@PipHub.mtu = if (status == BluetoothGatt.GATT_SUCCESS && mtu > 23) mtu else 23
+            gattQ.done()
+        }
+        override fun onPhyUpdate(g: BluetoothGatt, txPhy: Int, rxPhy: Int, status: Int) {
+            if (g !== gatt) return
+            note("phy tx=$txPhy rx=$rxPhy status=$status")
+            gattQ.done()
         }
         @SuppressLint("MissingPermission")
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
@@ -326,37 +368,37 @@ class PipHub(private val app: Context) : PipLink {
             }
             rx = svc.getCharacteristic(RX)
             val tx = svc.getCharacteristic(TX)
-            val audio = g.getService(AUD)
-            audRx = audio?.getCharacteristic(AUD_RX)
-            val audTx = audio?.getCharacteristic(AUD_TX)
-            if (audTx != null) {
-                g.setCharacteristicNotification(audTx, true)
-                audTx.getDescriptor(CCC)?.let { d ->
-                    d.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                    try { g.writeDescriptor(d) } catch (e: SecurityException) { note("audio cccd ${e.message}") }
-                }
-            }
+            audRx = g.getService(AUD)?.getCharacteristic(AUD_RX)
             if (rx == null || tx == null) { fail("нет RX/TX"); return }
-            g.setCharacteristicNotification(tx, true)
-            val d = tx.getDescriptor(CCC)
-            if (d == null) { fail("нет CCCD"); return }
-            d.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-            val ok = try { g.writeDescriptor(d) } catch (e: SecurityException) { note("cccd ${e.message}"); false }
-            if (!ok) fail("CCCD не записан")
+            beginSetup(g)
         }
         override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) {
             if (g !== gatt) return
-            note("cccd write $status")
-            if (status != BluetoothGatt.GATT_SUCCESS) { fail("CCCD отклонён"); return }
-            ready = true
-            setPhase(Phase.Connected)
-            enqueue("P1 {\"op\":\"get_state\"}\n")
-            pushWeather(prefs.getString("city", null) ?: "Москва")
-            while (lines.isNotEmpty()) enqueue(lines.removeFirst())
+            val who = d.characteristic?.uuid?.toString() ?: "?"
+            note("cccd $who status=$status")
+            if (status == 5 || status == 15) {
+                note("cccd $who: нет прав status=$status, жду сопряжение")
+                gattQ.done()
+                return
+            }
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                note("cccd $who отклонён status=$status")
+                gattQ.done()
+                return
+            }
+            gattQ.done()
+            if (!ready && d.characteristic?.uuid == TX) {
+                ready = true
+                setPhase(Phase.Connected)
+                enqueue("P1 {\"op\":\"get_state\"}\n")
+                pushWeather(prefs.getString("city", null) ?: "Москва")
+                while (lines.isNotEmpty()) enqueue(lines.removeFirst())
+            }
         }
         override fun onCharacteristicWrite(g: BluetoothGatt, ch: BluetoothGattCharacteristic, status: Int) {
             writing = false
-            if (status != BluetoothGatt.GATT_SUCCESS) note("write $status")
+            if (status != BluetoothGatt.GATT_SUCCESS) note("write ${ch.uuid} status=$status")
+            gattQ.done()
             pump()
         }
         override fun onCharacteristicChanged(g: BluetoothGatt, ch: BluetoothGattCharacteristic, value: ByteArray) {
@@ -398,14 +440,16 @@ class PipHub(private val app: Context) : PipLink {
 
     @SuppressLint("MissingPermission")
     private fun pump() {
-        if (writing) return
+        if (writing || gattQ.busy) return
         val g = gatt ?: return
         val ch = rx ?: return
         val next = out.pollFirst() ?: return
         writing = true
-        ch.value = next
-        val ok = try { g.writeCharacteristic(ch) } catch (e: SecurityException) { note("write ${e.message}"); false }
-        if (!ok) { writing = false; setPhase(Phase.Lost) }
+        gattQ.add("uart") {
+            ch.writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+            ch.value = next
+            try { g.writeCharacteristic(ch) } catch (e: SecurityException) { note("write ${e.message}"); false }
+        }
     }
 
     private fun optimistic(line: String) {
@@ -463,7 +507,16 @@ class PipHub(private val app: Context) : PipLink {
     }
 
     @SuppressLint("MissingPermission")
-    private fun closeGatt() { try { gatt?.close() } catch (_: Exception) {}; gatt = null; rx = null; ready = false; writing = false; out.clear() }
+    private fun closeGatt() {
+        gattQ.clear()
+        setup = false
+        try { gatt?.close() } catch (_: Exception) {}
+        gatt = null
+        rx = null
+        ready = false
+        writing = false
+        out.clear()
+    }
 
     private fun canUse(): Boolean {
         if (Build.VERSION.SDK_INT < 31) {
