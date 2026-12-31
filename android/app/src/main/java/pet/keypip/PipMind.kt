@@ -58,12 +58,52 @@ object PipMind {
             quietTo = p.getInt("nn_quiet_to", 7),
             walkHour = p.getInt("nn_walk_hour", 18),
             walkSteps = p.getInt("nn_walk_steps", 4000),
-            walkPerDay = p.getInt("nn_walk_n", 2),
+            walkPerDay = walkMax(p),
             diaryHour = p.getInt("nn_diary_hour", 21),
             proactivePerDay = p.getInt("nn_proactive", 4),
             replyMax = p.getInt("nn_reply", 300).coerceIn(80, 600),
             stepGoal = p.getInt("nn_goal", 6000),
         )
+    }
+
+    /** 2.0.0 wrote the daily walk counter into nn_walk_n, the same key as the setting. */
+    const val WALK_MAX = "nn_walk_max"
+    const val WALK_COUNT = "nn_walk_count"
+
+    fun walkMaxFrom(max: Int?, legacy: Int?): Int {
+        if (max != null) return max.coerceIn(1, 6)
+        if (legacy != null && legacy in 1..6) return legacy
+        return 2
+    }
+
+    fun walkMax(p: android.content.SharedPreferences): Int {
+        val max = if (p.contains(WALK_MAX)) p.getInt(WALK_MAX, 2) else null
+        val legacy = if (p.contains("nn_walk_n")) p.getInt("nn_walk_n", 2) else null
+        val value = walkMaxFrom(max, legacy)
+        if (max == null) p.edit().putInt(WALK_MAX, value).apply()
+        return value
+    }
+
+    val jokes = listOf(
+        "Я маленький, но ключи без меня скучают.",
+        "Если меня не взять, я весь день буду драматично звенеть в кармане.",
+        "Утро без прогулки — это просто длинная ночь на связке.",
+        "Я уже моргнул два раза. Это почти зарядка.",
+        "Сегодня можно геройствовать, я разрешаю.",
+        "Шаги сами себя не нашагают, я проверял.",
+        "Если день начнётся с улыбки, я сделаю вид, что это моя идея.",
+        "Ключи на месте. Настроение тоже почти.",
+        "Я не будильник, я совесть с глазками.",
+        "Одна шутка утром бережёт меня от драмы до обеда.",
+        "Пойдём, пока лужи ещё не решили стать озёрами.",
+        "Я готов. Даже если ты ещё нет.",
+    )
+
+    fun nextJoke(used: Set<Int>, pick: Int): Pair<Int, Set<Int>> {
+        val exhausted = jokes.indices.all { it in used }
+        val free = if (exhausted) jokes.indices.toList() else jokes.indices.filter { it !in used }
+        val at = free[pick.mod(free.size)]
+        return at to if (exhausted) setOf(at) else used + at
     }
 
     fun set(ctx: Context, key: String, on: Boolean) {

@@ -355,10 +355,10 @@ class PipService : Service() {
         if (app.hub.phase != Phase.Connected) return
         val prefs = getSharedPreferences("pip", MODE_PRIVATE)
         val day = PipMind.dayKey()
-        if (prefs.getString("nn_day", "") != day) prefs.edit().putString("nn_day", day).putInt("nn_pro_n", 0).putInt("nn_walk_n", 0).apply()
+        if (prefs.getString("nn_day", "") != day) prefs.edit().putString("nn_day", day).putInt("nn_pro_n", 0).putInt("nn_walk_count", 0).apply()
         val used = prefs.getInt("nn_pro_n", 0)
         if (used >= cfg.proactivePerDay) return
-        if (cfg.walk && hour == cfg.walkHour && prefs.getInt("nn_walk_n", 0) < cfg.walkPerDay) {
+        if (cfg.walk && hour == cfg.walkHour && prefs.getInt("nn_walk_count", 0) < cfg.walkPerDay) {
             val steps = app.hub.state.steps
             val line = when {
                 steps < cfg.walkSteps -> "Мало шагов, пойдём гулять?"
@@ -367,7 +367,7 @@ class PipService : Service() {
             }
             if (steps > prefs.getInt("nn_best", 0)) prefs.edit().putInt("nn_best", steps).apply()
             if (line != null) {
-                prefs.edit().putInt("nn_walk_n", prefs.getInt("nn_walk_n", 0) + 1).putInt("nn_pro_n", used + 1).apply()
+                prefs.edit().putInt("nn_walk_count", prefs.getInt("nn_walk_count", 0) + 1).putInt("nn_pro_n", used + 1).apply()
                 app.hub.send(Protocol.op("remind", mapOf("text" to line)))
                 app.talk.proactive(line, if (steps < cfg.walkSteps) "sad" else "happy")
                 app.hub.note("talk service: walk")
@@ -489,12 +489,12 @@ class PipNotes : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         try {
             val prefs = getSharedPreferences("pip", MODE_PRIVATE)
-            val allow = prefs.getStringSet("apps", emptySet()) ?: return
-            if (sbn.packageName !in allow) return
             val title = sbn.notification.extras.getCharSequence("android.title")?.toString() ?: ""
             val text = sbn.notification.extras.getCharSequence("android.text")?.toString() ?: ""
             val app = packageManager.getApplicationLabel(packageManager.getApplicationInfo(sbn.packageName, 0)).toString()
             PipNotesStore.add(this, app, title, text)
+            val allow = prefs.getStringSet("apps", emptySet()) ?: return
+            if (sbn.packageName !in allow) return
             (application as PipApp).hub.send(Protocol.op("notify", mapOf("app" to app, "title" to title, "body" to text)))
         } catch (_: Exception) { }
     }
