@@ -21,9 +21,10 @@ class PipSayTest {
     }
 
     @Test fun jsonAndBracketTags() {
-        val json = PipSay.parse("""{"say":"Пойдём гулять?","mood":"curious"}""")
+        val json = PipSay.parse("""{"say":"Пойдём гулять?","mood":"curious","remember":["любит гулять"]}""")
         assertEquals("Пойдём гулять?", json.text)
         assertEquals("curious", json.mood)
+        assertEquals(listOf("любит гулять"), json.memory.remember)
         val tagged = PipSay.parse("[sleepy] Я уже клюю носом.")
         assertEquals("Я уже клюю носом.", tagged.text)
         assertEquals("sleepy", tagged.mood)
