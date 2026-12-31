@@ -141,6 +141,9 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
                 lastTalk = System.currentTimeMillis()
                 val bg = (app as? PipApp)?.uiVisible != true
                 hub.note(if (bg) "talk service: ptt received in background" else "talk service: ptt received")
+                val cfg = PipMind.cfg(app)
+                val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+                morningArmed = cfg.morning && PipMind.inMorning(hour, cfg.morningFrom, cfg.morningTo)
             }
         } else if (ev == "stop") {
             status = "Распознаю"
@@ -190,8 +193,11 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
             val key = Secret.load(app)
             val brain: Brain = if (key.isBlank()) DemoBrain() else GigaChatBrain(key, prefsBase(), app.getSharedPreferences("pip", Context.MODE_PRIVATE))
             val memoryOn = PipStore.enabled(app)
-            if (brain is GigaChatBrain) brain.scene = scene() + "\n" + PipMemory.prompt(if (memoryOn) PipStore.facts(app) else emptyList(), memoryOn)
-            val reply = brain.answer(history, said)
+            val cfg = PipMind.cfg(app)
+            PipSay.limit = if (cfg.story && said.contains("сказк")) 900 else cfg.replyMax
+            if (brain is GigaChatBrain) brain.scene = scene() + "\n" + PipMemory.prompt(if (memoryOn) PipStore.facts(app) else emptyList(), memoryOn) + "\n" + PipMind.prompt(cfg) + summaryHint(cfg)
+            val morning = takeMorning(cfg)
+            val reply = if (morning != null) Reply(morning, "happy", "yes", speak = morning) else brain.answer(history, said)
             if (mine != gen) return
             val shown = PipSay.shown(reply.text).ifBlank { "Я слушаю." }
             val spoken = reply.speak.ifBlank { shown }
@@ -211,6 +217,7 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
             stream(voice, mine)
             if (mine != gen) return
             hub.send(Protocol.op("say", mapOf("mood" to reply.mood, "gest" to reply.gesture)))
+            if (morning == null) applyAction(reply.action, said, cfg)
             status = "Нажмите и держите, чтобы говорить"
         } catch (e: Exception) {
             if (mine != gen) return
@@ -322,6 +329,130 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
             if (text.isNotBlank()) return text
         }
         throw TalkFail(if (dir.isDirectory) "Не разобрал речь." else "Модель распознавания ещё не скачана.")
+    }
+
+    fun sayNow(text: String, quiet: Boolean) {
+        thread {
+            try {
+                attach()
+                val prefs = app.getSharedPreferences("pip", Context.MODE_PRIVATE)
+                val was = prefs.getFloat("pip_rate", 1.07f)
+                if (quiet) prefs.edit().putFloat("pip_rate", 0.9f).apply()
+                stream(speak(text), gen)
+                if (quiet) prefs.edit().putFloat("pip_rate", was).apply()
+            } catch (e: Exception) {
+                hub.note("разговор: ${talkWhy(e)}")
+            }
+        }
+    }
+
+    fun proactive(text: String, mood: String) {
+        if (hub.phase != Phase.Connected) return
+        bubbles.add(Bubble(false, PipSay.shown(text)))
+        sayNow(text, quiet = false)
+        hub.send(Protocol.op("say", mapOf("mood" to mood, "gest" to "")))
+    }
+
+    private var morningArmed = false
+    private var diaryWait = false
+    private var game = ""
+    private var score = 0
+
+    private fun takeMorning(cfg: MindCfg): String? {
+        if (!cfg.morning || !morningArmed) return null
+        morningArmed = false
+        val prefs = app.getSharedPreferences("pip", Context.MODE_PRIVATE)
+        val day = PipMind.dayKey()
+        if (prefs.getString("nn_morning_day", "") == day) return null
+        prefs.edit().putString("nn_morning_day", day).apply()
+        val w = hub.weather
+        val weather = if (w.temp != null) "Сейчас ${w.city}, ${w.temp} градусов." else "Погоду я пока не знаю."
+        val notes = PipAlarms.all(app).joinToString(". ") { it.text }.ifBlank { "напоминаний на сегодня нет" }
+        val diary = if (cfg.diary) PipDiary.yesterday(app)?.let { " Вчера ты говорил: $it." }.orEmpty() else ""
+        hub.note("talk service: morning")
+        return "Доброе утро. $weather Цель на сегодня ${cfg.stepGoal} шагов. Шутка: я маленький, но ключи без меня скучают. Сегодня: $notes.$diary"
+    }
+
+    private fun summaryHint(cfg: MindCfg): String {
+        if (!cfg.summary) return ""
+        val notes = PipNotesStore.peek(app)
+        if (notes.isEmpty()) return ""
+        return "\nПропущенные уведомления, без банков и кодов: " + notes.takeLast(8).joinToString("; ") { "${it.first}: ${it.second}" }
+    }
+
+    private fun applyAction(action: MindAction, said: String, cfg: MindCfg) {
+        when (action.type) {
+            "remind", "timer" -> if (cfg.reminders) {
+                val at = PipMind.dueAt(action) ?: return
+                val text = action.text.ifBlank { said }
+                PipAlarms.add(app, at, text)
+                hub.note("talk service: remind set")
+            }
+            "list_reminders" -> if (cfg.reminders) {
+                val list = PipAlarms.all(app)
+                val line = if (list.isEmpty()) "Напоминаний нет." else list.joinToString(". ") { it.text }
+                proactive(line, "curious")
+            }
+            "cancel_reminder" -> if (cfg.reminders) PipAlarms.cancelMatch(app, action.text)
+            "summary" -> if (cfg.summary) {
+                val notes = PipNotesStore.take(app)
+                val line = if (notes.isEmpty()) "Новых уведомлений нет." else notes.takeLast(5).joinToString(". ") { "${it.first}: ${it.second.ifBlank { it.third }}" }
+                proactive(line, "curious")
+            }
+            "game" -> if (cfg.games) {
+                game = action.game.ifBlank { "riddle" }
+                score = 0
+                hub.note("talk service: game $game")
+            }
+            "story" -> if (cfg.story) {
+                hub.send(Protocol.op("sleep"))
+                hub.note("talk service: story")
+            }
+            "diary" -> if (cfg.diary) {
+                PipDiary.add(app, action.text.ifBlank { said })
+                diaryWait = false
+            }
+            "media" -> if (cfg.phone) media(action.cmd)
+            "volume" -> if (cfg.phone) volume(action.cmd.ifBlank { action.text })
+            "find_phone" -> if (cfg.phone) findPhone()
+        }
+        if (cfg.diary && diaryWait && action.type.isBlank()) {
+            PipDiary.add(app, said)
+            diaryWait = false
+        }
+        if (cfg.games && game.isNotBlank() && said.contains("сдаюсь")) game = ""
+    }
+
+    private fun media(cmd: String) {
+        val code = when (cmd) {
+            "pause", "play" -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+            "next" -> android.view.KeyEvent.KEYCODE_MEDIA_NEXT
+            "prev", "previous" -> android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            else -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+        }
+        val audio = app.getSystemService(android.media.AudioManager::class.java)
+        audio.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, code))
+        audio.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, code))
+    }
+
+    private fun volume(cmd: String) {
+        val audio = app.getSystemService(android.media.AudioManager::class.java)
+        val dir = if (cmd.contains("down") || cmd.contains("тише")) android.media.AudioManager.ADJUST_LOWER else android.media.AudioManager.ADJUST_RAISE
+        audio.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, dir, android.media.AudioManager.FLAG_SHOW_UI)
+    }
+
+    private fun findPhone() {
+        thread {
+            try {
+                val tone = android.media.RingtoneManager.getRingtone(app, android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_ALARM))
+                if (android.os.Build.VERSION.SDK_INT >= 28) tone.isLooping = true
+                tone.play()
+                Thread.sleep(30_000)
+                tone.stop()
+            } catch (e: Exception) {
+                hub.note("разговор: найти телефон ${e.javaClass.simpleName}")
+            }
+        }
     }
 
     fun speakAndPlay(kind: String) {

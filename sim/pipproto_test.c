@@ -23,6 +23,8 @@ int main(void)
     if (pipproto_parse("P1 {\"op\":\"pet\"}", &c) != 1 || !pip_dev_apply(&d, &c) || strcmp(d.react, "pet") || d.pets != 1)
         return fail("pet");
     if (pipproto_parse("P1 {\"op\":\"find\"}", &c) != 1 || !pip_dev_apply(&d, &c) || d.finds != 1) return fail("find");
+    if (pipproto_parse("P1 {\"op\":\"remind\"}", &c) != 1 || !pip_dev_apply(&d, &c)) return fail("remind");
+    if (pipproto_parse("P1 {\"op\":\"sleep\"}", &c) != 1 || !pip_dev_apply(&d, &c)) return fail("sleep");
     if (pipproto_parse("P1 {\"op\":\"open\",\"id\":\"maze\"}", &c) != 1 || !pip_dev_apply(&d, &c) || strcmp(d.opened, "maze"))
         return fail("open");
     if (pipproto_parse("P1 {\"op\":\"weather\",\"temp\":295,\"code\":800,\"loc\":\"Алматы\"}", &c) != 1) return fail("weather parse");

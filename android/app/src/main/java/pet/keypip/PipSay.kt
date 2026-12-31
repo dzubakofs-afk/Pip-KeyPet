@@ -29,7 +29,7 @@ object PipSay {
             "sad", "angry" -> "no"
             else -> ""
         }
-        return Reply(say, mood, gesture, PipMemory.parse(text), spoken.ifBlank { say })
+        return Reply(say, mood, gesture, PipMemory.parse(text), spoken.ifBlank { say }, PipMind.parseAction(text))
     }
 
     /** SaluteSpeech marks stress with an apostrophe after the vowel. A plus before the vowel is accepted and converted. */
@@ -46,8 +46,10 @@ object PipSay {
             marked.append(c)
             i++
         }
-        return marked.toString().replace(Regex("\\s+"), " ").trim().take(300)
+        return marked.toString().replace(Regex("\\s+"), " ").trim().take(limit)
     }
+
+    var limit = 300
 
     fun shown(text: String): String = text.replace("+", "").replace("'", "").replace(Regex("\\s+"), " ").trim()
 
