@@ -29,6 +29,7 @@ class Shots {
     @Test fun look() = snap("look") { LookScreen(live.copy(menu = 0, theme = 1), {}, {}, {}) }
     @Test fun games() = snap("games") { GamesScreen(live, {}) {} }
     @Test fun settings() = snap("settings") { SettingsScreen(live, {}, {}, {}, {}, {}, {}, {}, {}) }
+    @Test fun neural() = snap("settings", true) { NeuralScreen({}, {}) }
     @Test fun about() = snap("settings", true) { AboutScreen(live.copy(steps = 1280, up = 11520, fw = "1.6.9"), Phase.Connected, sky) }
 
     private fun snap(tab: String = "home", back: Boolean = false, content: @androidx.compose.runtime.Composable () -> Unit) {

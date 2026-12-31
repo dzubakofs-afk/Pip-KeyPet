@@ -44,6 +44,12 @@ jobs:
             sleep 4
           done
           test -s "$JAR"
+      - name: sherpa-onnx
+        run: |
+          mkdir -p android/app/libs
+          curl -fL --retry 4 -o android/app/libs/sherpa-onnx-1.12.40.aar \
+            https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.40/sherpa-onnx-1.12.40.aar
+          echo "a7699d6a2e638a38791b2459cb0099c7577e6e5fca6b8ae916742c872a618b82  android/app/libs/sherpa-onnx-1.12.40.aar" | sha256sum -c
       - name: test, lint, release apk
         working-directory: android
         run: gradle :app:testDebugUnitTest :app:lintDebug :app:assembleRelease || gradle :app:testDebugUnitTest :app:lintDebug :app:assembleRelease || gradle :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
@@ -51,8 +57,8 @@ jobs:
         run: cp android/app/build/outputs/apk/release/app-release.apk pip.apk
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: app-2.0.1
-          name: Приложение Пип 2.0.1
+          tag_name: app-2.1.0
+          name: Приложение Пип 2.1.0
           body: |
             Подпись отладочным ключом (alias pip, пароль android). Это не ключ магазина.
             Установка: разрешите неизвестные источники и откройте pip.apk.

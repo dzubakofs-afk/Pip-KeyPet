@@ -28,6 +28,13 @@ enum {
 
 void voice_init(int sample_rate);
 void voice_say(int sound);       /* replaces whatever is playing */
+void voice_say_why(int sound, const char *why); /* same, and the log line names why */
+void voice_find_start(void);    /* search alarm: three loud beeps, ignores mute and the saved volume */
+void voice_find_stop(void);
+bool voice_find_active(void);
+void voice_set_ptt_sound(bool on); /* the listen beep; the saved choice, default on */
+bool voice_ptt_sound(void);
+void voice_talk_gain(int16_t *pcm, int n, int *peak); /* reply stream: Pip volume and mute, once */
 void voice_clip(const int16_t *pcm, int n, float gain); /* mixed under the voice; gain 1 is full scale */
 void voice_clip_alert(const int16_t *pcm, int n, float gain); /* the charge chime: not silenced by a low cell */
 void voice_force_battery(int pct); /* tests: -2 asks the shell, else this percent */

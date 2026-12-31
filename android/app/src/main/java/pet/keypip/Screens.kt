@@ -268,18 +268,18 @@ fun PipBar(tab: String, onTab: (String) -> Unit) {
 
 @Composable
 fun Screen(title: String, content: @Composable () -> Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp)) {
-        Text(title, style = MaterialTheme.typography.headlineLarge, modifier = Modifier.testTag("title-$title"))
-        Spacer(Modifier.height(16.dp))
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.testTag("title-$title"))
+        Spacer(Modifier.height(6.dp))
         content()
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(8.dp))
     }
 }
 
 @Composable
 fun CardBox(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
     Column(
-        Modifier.fillMaxWidth().padding(vertical = 8.dp).clip(RoundedCornerShape(24.dp)).background(Card).padding(20.dp),
+        Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(16.dp)).background(Card).padding(horizontal = 12.dp, vertical = 10.dp),
     ) { content() }
 }
 
@@ -288,9 +288,23 @@ fun AccButton(text: String, onClick: () -> Unit) {
     Button(
         onClick,
         colors = ButtonDefaults.buttonColors(containerColor = Acc, contentColor = Color.Black),
-        modifier = Modifier.fillMaxWidth().height(52.dp),
-        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth().height(48.dp),
+        shape = RoundedCornerShape(14.dp),
     ) { Text(text) }
+}
+
+@Composable
+fun SectionLabel(text: String) {
+    Text(text, style = MaterialTheme.typography.labelSmall, color = Dim, modifier = Modifier.padding(top = 8.dp, bottom = 2.dp, start = 4.dp))
+}
+
+@Composable
+fun InlineSlider(label: String, value: String, slider: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(value, color = Ink, style = MaterialTheme.typography.bodySmall)
+    }
+    slider()
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -638,62 +652,68 @@ fun SettingsScreen(
     onAbout: () -> Unit = {},
     onMute: () -> Unit = {},
     onNeural: () -> Unit = {},
+    onFind: () -> Unit = {},
+    findNote: String = "",
+    onPttSound: (Boolean) -> Unit = {},
 ) {
     Screen("Настройки") {
+        SectionLabel("Пип")
         CardBox {
-            Text("Экран", style = MaterialTheme.typography.titleMedium)
+            Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Search, null, tint = Acc, modifier = Modifier.size(22.dp))
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Найти Пипа", color = Ink)
+                    if (findNote.isNotBlank()) Text(findNote, color = Dim, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Text("Найти", color = Acc, modifier = Modifier.clickable(onClick = onFind).padding(8.dp))
+            }
             var bright by remember { mutableFloatStateOf(s.bright.toFloat()) }
             var dragBright by remember { mutableStateOf(false) }
             LaunchedEffect(s.bright) { if (!dragBright) bright = s.bright.toFloat() }
-            Text("Яркость ${bright.toInt()} %", color = Dim, modifier = Modifier.padding(top = 8.dp))
-            PipSlider(bright, 10f..100f, { dragBright = true; bright = it }) { dragBright = false; onBright(bright.toInt()) }
-            OutlinedButton(onClick = onReset, modifier = Modifier.fillMaxWidth()) { Text("Сбросить настройки экрана") }
-        }
-        CardBox {
-            Text("Звук", style = MaterialTheme.typography.titleMedium)
+            InlineSlider("Яркость", "${bright.toInt()} %") {
+                PipSlider(bright, 10f..100f, { dragBright = true; bright = it }) { dragBright = false; onBright(bright.toInt()) }
+            }
             var vol by remember { mutableFloatStateOf(s.vol.toFloat()) }
             var dragVol by remember { mutableStateOf(false) }
             LaunchedEffect(s.vol) { if (!dragVol) vol = s.vol.toFloat() }
-            Text(if (s.mute) "Без звука · громкость ${vol.toInt()} %" else "Громкость ${vol.toInt()} %", color = Dim, modifier = Modifier.padding(top = 8.dp))
-            PipSlider(vol, 0f..100f, { dragVol = true; vol = it }) { dragVol = false; onVol(vol.toInt()) }
-            Spacer(Modifier.height(8.dp))
-            AccButton(if (s.mute) "Включить звук Пипа" else "Выключить звук Пипа", onMute)
+            InlineSlider(if (s.mute) "Без звука" else "Громкость", "${vol.toInt()} %") {
+                PipSlider(vol, 0f..100f, { dragVol = true; vol = it }) { dragVol = false; onVol(vol.toInt()) }
+            }
+            SettingSwitch(Icons.Filled.VolumeUp, "Звук Пипа", !s.mute) { onMute() }
             SettingSwitch(Icons.Filled.VolumeUp, "Звук зарядки", s.chime, onChime)
-        }
-        CardBox {
-            Text("Нейронка", style = MaterialTheme.typography.titleMedium)
-            Text("Ключи, голос, память и умения Пипа собраны на отдельном экране.", color = Dim, modifier = Modifier.padding(top = 6.dp))
-            Spacer(Modifier.height(8.dp))
-            AccButton("Открыть нейронку", onNeural)
-        }
-        CardBox {
-            Text("Сон и питание", style = MaterialTheme.typography.titleMedium)
-            Row(Modifier.padding(top = 8.dp)) {
-                listOf(15, 30, 60, 0).forEach { p -> Choice(if (p == 0) "никогда" else "${p}с", s.power == p) { onPower(p) } }
+            SettingSwitch(Icons.Filled.RecordVoiceOver, "Звук при нажатии", s.pttSound, onPttSound)
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Сон", color = Dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                listOf(15, 30, 60, 0).forEach { p -> Choice(if (p == 0) "нет" else "${p}с", s.power == p) { onPower(p) } }
             }
             SettingSwitch(Icons.Filled.Bedtime, "Экономия", s.eco, onEco)
         }
+        SectionLabel("Ещё")
         CardBox {
-            Text("Уведомления", style = MaterialTheme.typography.titleMedium)
-            Row(Modifier.padding(top = 8.dp)) {
+            Row(Modifier.fillMaxWidth().height(48.dp).clickable(onClick = onNeural), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.RecordVoiceOver, null, tint = Acc, modifier = Modifier.size(22.dp))
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Нейронка", color = Ink)
+                    Text("Ключ, голос и умения", color = Dim, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                }
+            }
+            Row(Modifier.padding(top = 4.dp)) {
                 Choice("скрыто", s.privacy == 1) { onPrivacy(1) }
                 Choice("открыто", s.privacy == 0) { onPrivacy(0) }
                 Choice("выкл", s.privacy == 2) { onPrivacy(2) }
             }
-            Text("Уведомления выбранных приложений шлёт служба доступа. Время и пояс ставятся при подключении.", color = Dim, modifier = Modifier.padding(top = 12.dp))
-        }
-        CardBox {
-            Text("Quick QR", style = MaterialTheme.typography.titleMedium)
             var url by remember { mutableStateOf("") }
-            TextField(url, { url = it }, label = { Text("Ссылка Quick QR") }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-            Spacer(Modifier.height(8.dp))
-            AccButton("Записать первую ссылку") { onLink(url) }
-        }
-        CardBox {
-            Row(Modifier.fillMaxWidth().clickable(onClick = onAbout).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.Info, null, tint = Acc)
-                Spacer(Modifier.width(12.dp))
-                Text("О Пипе", style = MaterialTheme.typography.titleMedium)
+            TextField(url, { url = it }, label = { Text("Ссылка Quick QR") }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp), singleLine = true)
+            Spacer(Modifier.height(6.dp))
+            AccButton("Записать ссылку") { onLink(url) }
+            Spacer(Modifier.height(6.dp))
+            AccButton("Сбросить экран", onReset)
+            Row(Modifier.fillMaxWidth().height(48.dp).clickable(onClick = onAbout), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Info, null, tint = Acc, modifier = Modifier.size(22.dp))
+                Spacer(Modifier.width(10.dp))
+                Text("О Пипе", color = Ink)
             }
         }
     }
@@ -701,10 +721,10 @@ fun SettingsScreen(
 
 @Composable
 private fun SettingSwitch(icon: ImageVector, label: String, on: Boolean, change: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, tint = Dim, modifier = Modifier.size(22.dp))
-        Spacer(Modifier.width(12.dp))
-        Text(label, color = Ink, modifier = Modifier.weight(1f))
+    Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, tint = Dim, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(10.dp))
+        Text(label, color = Ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
         Switch(on, change)
     }
 }

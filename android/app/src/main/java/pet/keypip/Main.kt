@@ -159,7 +159,10 @@ internal fun Root(hub: PipHub, activity: ComponentActivity) {
                 // tick читается на каждом экране: иначе страница не перерисовывается, когда связь меняет фазу.
                 if (tick >= 0 && hub.phase != Phase.Connected && !prefs.getBoolean("demo", false))
                     PairScreen(hub.phase, hub.found, hub.log, { hub.start() }, { hub.connect(it) }, { hub.useDemo() })
-                else HomeScreen(hub.state, hub.phase, { hub.send(Protocol.op("find")) }, { hub.send(Protocol.op("pet")) },
+                else HomeScreen(hub.state, hub.phase, {
+                    if (hub.phase == Phase.Connected) hub.send(Protocol.op("find"))
+                    else hub.note("Пип не на связи")
+                }, { hub.send(Protocol.op("pet")) },
                     { hub.send(Protocol.set(mapOf("bright" to it))) }, { hub.send(Protocol.set(mapOf("vol" to it))) },
                     { nav.navigate("games") { popUpTo("home") { saveState = true }; launchSingleTop = true } },
                     { nav.navigate("settings") { popUpTo("home") { saveState = true }; launchSingleTop = true } },
@@ -189,6 +192,7 @@ internal fun Root(hub: PipHub, activity: ComponentActivity) {
             }
             composable("settings") {
                 if (tick < 0) return@composable
+                var findNote by remember { mutableStateOf("") }
                 SettingsScreen(hub.state,
                     { hub.send(Protocol.set(mapOf("bright" to it))) },
                     { hub.send(Protocol.set(mapOf("power" to it))) },
@@ -200,11 +204,27 @@ internal fun Root(hub: PipHub, activity: ComponentActivity) {
                     { hub.send(Protocol.op("reset")) },
                     { nav.navigate("about") },
                     { hub.send(Protocol.set(mapOf("mute" to if (hub.state.mute) 0 else 1))) },
-                    { nav.navigate("neural") })
+                    { nav.navigate("neural") },
+                    {
+                        if (hub.phase == Phase.Connected) {
+                            hub.send(Protocol.op("find"))
+                            findNote = "Пип зовёт…"
+                        } else findNote = "Пип не на связи"
+                    },
+                    findNote,
+                    { hub.send(Protocol.set(mapOf("pttsnd" to if (it) 1 else 0))) })
             }
             composable("neural") {
                 if (tick < 0) return@composable
-                NeuralScreen()
+                NeuralScreen({ nav.navigate("memory") }, { nav.navigate("reminders") })
+            }
+            composable("memory") {
+                if (tick < 0) return@composable
+                MemoryScreen()
+            }
+            composable("reminders") {
+                if (tick < 0) return@composable
+                RemindersScreen()
             }
             composable("about") {
                 if (tick < 0) return@composable
@@ -351,6 +371,7 @@ class PipService : Service() {
         val cfg = PipMind.cfg(app)
         val cal = java.util.Calendar.getInstance()
         val hour = cal.get(java.util.Calendar.HOUR_OF_DAY)
+        if (!cfg.proactive) return
         if (PipMind.quiet(hour, cfg.quietFrom, cfg.quietTo)) return
         if (app.hub.phase != Phase.Connected) return
         val prefs = getSharedPreferences("pip", MODE_PRIVATE)

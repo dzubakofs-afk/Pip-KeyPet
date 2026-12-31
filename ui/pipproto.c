@@ -74,6 +74,7 @@ int pipproto_parse(const char *line, pip_cmd_t *c)
     if (take_int(json, "privacy", &v)) c->privacy = v, c->fields |= PIPF_PRIVACY;
     if (take_int(json, "vol", &v)) c->vol = v, c->fields |= PIPF_VOL;
     if (take_int(json, "mute", &v)) c->mute = v, c->fields |= PIPF_MUTE;
+    if (take_int(json, "pttsnd", &v)) c->pttsnd = v, c->fields |= PIPF_PTTSND;
     if (take_int(json, "click", &v)) c->click = v, c->fields |= PIPF_CLICK;
     if (take_int(json, "unix", &v)) c->unix_s = v, c->fields |= PIPF_TIME;
     if (take_int(json, "tz", &v)) c->tz = v, c->fields |= PIPF_TIME;
@@ -106,9 +107,10 @@ void pip_dev_init(pip_dev_t *d)
     d->chime = 1;
     d->vol = 70;
     d->click = 1;
+    d->pttsnd = 1;
     d->privacy = 1;
     d->bat = -1;
-    snprintf(d->fw, sizeof d->fw, "1.8.0");
+    snprintf(d->fw, sizeof d->fw, "1.8.1");
     snprintf(d->mood, sizeof d->mood, "content");
     snprintf(d->crash, sizeof d->crash, "питание");
 }
@@ -133,6 +135,7 @@ int pip_dev_apply(pip_dev_t *d, const pip_cmd_t *c)
         }
         if (c->fields & PIPF_CLICK) d->click = c->click ? 1 : 0;
         if (c->fields & PIPF_MUTE) d->mute = c->mute ? 1 : 0;
+        if (c->fields & PIPF_PTTSND) d->pttsnd = c->pttsnd ? 1 : 0;
         return 1;
     }
     if (!strcmp(c->op, "find")) { d->finds++; snprintf(d->react, sizeof d->react, "find"); return 1; }
@@ -183,8 +186,8 @@ int pip_dev_json(const pip_dev_t *d, char *dst, size_t n)
     return snprintf(dst, n,
                     "{\"v\":1,\"t\":\"state\",\"fw\":%s,\"mood\":%s,\"react\":%s,\"bat\":%d,\"chg\":%d,"
                     "\"bright\":%d,\"power\":%d,\"eco\":%d,\"chime\":%d,\"theme\":%d,\"menu\":%d,"
-                    "\"privacy\":%d,\"vol\":%d,\"mute\":%d,\"click\":%d,\"snake\":%d,\"mine\":%d,\"maze\":%d,\"tetris\":%d,"
+                    "\"privacy\":%d,\"vol\":%d,\"mute\":%d,\"click\":%d,\"pttsnd\":%d,\"snake\":%d,\"mine\":%d,\"maze\":%d,\"tetris\":%d,"
                     "\"heap\":%d,\"steps\":%d,\"up\":%d,\"crash\":%s,\"loc\":%s}",
                     fw, mood, react, d->bat, d->chg, d->bright, d->power, d->eco, d->chime, d->theme, d->menu,
-                    d->privacy, d->vol, d->mute, d->click, d->snake, d->mine, d->maze, d->tetris, d->heap, d->steps, d->up, crash, loc);
+                    d->privacy, d->vol, d->mute, d->click, d->pttsnd, d->snake, d->mine, d->maze, d->tetris, d->heap, d->steps, d->up, crash, loc);
 }

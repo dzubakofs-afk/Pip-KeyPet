@@ -31,4 +31,5 @@ void ble_debug_send(const char *s, int n); /* to the BLE debug page */
 bool board_dark(void);   /* the glass is off: the debug task may sleep unless a USB host is on the port */
 bool board_usb(void);    /* VBUS on the charger: a cable is in, serial or just power */
 void board_nudge(void);  /* screen, USB or a debug command: wake the sleeping board tasks */
+void board_find_flash(void); /* pulse the glass while Pip is being searched for; does not wait for the panel */
 void debug_nudge(void);

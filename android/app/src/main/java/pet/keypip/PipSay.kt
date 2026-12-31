@@ -32,7 +32,7 @@ object PipSay {
         return Reply(say, mood, gesture, PipMemory.parse(text), spoken.ifBlank { say }, PipMind.parseAction(text))
     }
 
-    /** SaluteSpeech marks stress with an apostrophe after the vowel. A plus before the vowel is accepted and converted. */
+    /** Stress is an apostrophe after the vowel. A plus before the vowel is accepted and converted. */
     fun spoken(text: String): String {
         val marked = StringBuilder()
         var i = 0
@@ -46,7 +46,39 @@ object PipSay {
             marked.append(c)
             i++
         }
-        return marked.toString().replace(Regex("\\s+"), " ").trim().take(limit)
+        return stress(marked.toString().replace(Regex("\\s+"), " ").trim()).take(limit)
+    }
+
+    /** espeak often misses these. Already marked words stay as they are. */
+    fun stress(text: String): String {
+        var out = text
+        out = out.replace(Regex("(?<![\\p{L}'])замок(?![\\p{L}'])", RegexOption.IGNORE_CASE), "замо'к")
+        out = out.replace(Regex("(?<![\\p{L}'])за́мок", RegexOption.IGNORE_CASE), "за'мок")
+        for ((plain, vowelAt) in listOf("пип" to 1, "привет" to 4, "хозяин" to 3, "гулять" to 3)) {
+            out = Regex("(?<![\\p{L}'])$plain(?![\\p{L}'])", RegexOption.IGNORE_CASE).replace(out) { m ->
+                val w = m.value
+                if (w.contains('\'')) w else w.substring(0, vowelAt + 1) + "'" + w.substring(vowelAt + 1)
+            }
+        }
+        return out
+    }
+
+    /** Piper's espeak frontend wants the stress mark before the vowel. */
+    fun piper(text: String): String {
+        val src = spoken(text)
+        val out = StringBuilder()
+        var i = 0
+        while (i < src.length) {
+            val c = src[i]
+            if (i + 1 < src.length && src[i + 1] == '\'' && vowel(c)) {
+                out.append('+').append(c)
+                i += 2
+                continue
+            }
+            if (c != '\'') out.append(c)
+            i++
+        }
+        return out.toString()
     }
 
     var limit = 300

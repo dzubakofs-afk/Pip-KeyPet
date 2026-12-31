@@ -143,7 +143,7 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
                 hub.note(if (bg) "talk service: ptt received in background" else "talk service: ptt received")
                 val cfg = PipMind.cfg(app)
                 val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
-                morningArmed = cfg.morning && PipMind.inMorning(hour, cfg.morningFrom, cfg.morningTo)
+                morningArmed = cfg.proactive && cfg.morning && PipMind.inMorning(hour, cfg.morningFrom, cfg.morningTo)
             }
         } else if (ev == "stop") {
             status = "Распознаю"
@@ -212,9 +212,8 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
             bubbles.add(Bubble(false, shown))
             while (bubbles.size > PipMemory.HISTORY) bubbles.removeAt(0)
             status = "Пип говорит"
-            val voice = speak(spoken)
             if (mine != gen) return
-            stream(voice, mine)
+            speakStream(spoken, mine)
             if (mine != gen) return
             hub.send(Protocol.op("say", mapOf("mood" to reply.mood, "gest" to reply.gesture)))
             if (morning == null) applyAction(reply.action, said, cfg)
@@ -236,7 +235,7 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
             val line = "Не расслышал, скажи ещё раз"
             bubbles.add(Bubble(false, line))
             status = "Пип говорит"
-            stream(speak(line), mine)
+            speakStream(line, mine)
             if (mine == gen) hub.send(Protocol.op("say", mapOf("mood" to "sad", "gest" to "no")))
             if (mine == gen) status = "Нажмите и держите, чтобы говорить"
         } catch (e: Exception) {
@@ -263,7 +262,7 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
                 while (tts == null && wait < 30) { Thread.sleep(100); wait++ }
                 Thread.sleep(400)
                 status = "Пип говорит"
-                stream(speak("Привет! Я Пип, я живу на твоих ключах. Возьмёшь меня гулять?"), gen)
+                speakStream("Привет! Я Пип, я живу на твоих ключах. Возьмёшь меня гулять?", gen)
                 hub.send(Protocol.op("say", mapOf("mood" to "happy", "gest" to "yes")))
                 status = "Нажмите и держите, чтобы говорить"
             } catch (e: Exception) {
@@ -338,7 +337,7 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
                 val prefs = app.getSharedPreferences("pip", Context.MODE_PRIVATE)
                 val was = prefs.getFloat("pip_rate", 1.07f)
                 if (quiet) prefs.edit().putFloat("pip_rate", 0.9f).apply()
-                stream(speak(text), gen)
+                speakStream(text, gen)
                 if (quiet) prefs.edit().putFloat("pip_rate", was).apply()
             } catch (e: Exception) {
                 hub.note("разговор: ${talkWhy(e)}")
@@ -475,32 +474,57 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
         var wait = 0
         while (tts == null && wait < 30) { Thread.sleep(100); wait++ }
         Thread.sleep(400)
-        stream(speakAs(kind, "Привет! Я Пип, я живу на твоих ключах."), gen)
-    }
-
-    fun speakAs(kind: String, text: String): ShortArray {
         val prefs = app.getSharedPreferences("pip", Context.MODE_PRIVATE)
-        val was = prefs.getString("pip_salute_voice", SaluteVoice.FEMALE)
-        prefs.edit().putString("pip_salute_voice", kind).apply()
-        return try {
-            speak(text)
+        val was = prefs.getString(PiperVoices.PREF, "natasha")
+        prefs.edit().putString(PiperVoices.PREF, kind).apply()
+        try {
+            speakStream("Привет! Я Пип, я живу на твоих ключах.", gen)
         } finally {
-            prefs.edit().putString("pip_salute_voice", was).apply()
+            prefs.edit().putString(PiperVoices.PREF, was).apply()
         }
     }
 
-    private fun speak(text: String): ShortArray {
-        val salute = Secret.loadSalute(app)
+    private val piper = PiperEngine(app)
+
+    private fun speakStream(text: String, mine: Int) {
         val prefs = app.getSharedPreferences("pip", Context.MODE_PRIVATE)
-        if (salute.isNotBlank()) {
-            try {
-                val voice = SaluteVoice.id(prefs.getString("pip_salute_voice", SaluteVoice.FEMALE))
-                return SaluteSpeech(salute, saluteCache(app)).synth(text, voice)
-            } catch (e: Exception) {
-                hub.note("голос: ${talkWhy(e)}, запасной голос Android")
+        val gain = prefs.getInt("pip_voice_gain", 140)
+        val voice = PiperVoices.chosen(app)
+        val parts = PiperEngine.sentences(PipSay.spoken(text))
+        val enc = Adpcm()
+        var seq = 0
+        var started = false
+        fun send(pcm: ShortArray) {
+            val loud = Loud.normalize(pcm, gain)
+            if (!started) {
+                hub.sendAudio(audioPacket(2, seq++, 1, ByteArray(0)))
+                started = true
             }
-        } else hub.note("голос: нет ключа SaluteSpeech, запасной голос Android")
-        return speakAndroid(PipSay.shown(text))
+            var at = 0
+            while (at < loud.size) {
+                if (mine != gen) return
+                val n = minOf(320, loud.size - at) and 1.inv()
+                if (n <= 0) break
+                hub.sendAudio(audioPacket(2, seq++, 0, enc.encode(loud.copyOfRange(at, at + n))))
+                at += n
+                Thread.sleep(18)
+            }
+        }
+        try {
+            if (!PiperVoices.ready(app, voice)) throw TalkFail("голос ${voice.title} ещё не скачан")
+            val rate = prefs.getFloat("pip_rate", 1.07f)
+            for (part in parts) {
+                if (mine != gen) return
+                val t0 = System.currentTimeMillis()
+                val pcm = piper.synth(PipSay.piper(part), voice, rate)
+                hub.note("tts piper ms=${System.currentTimeMillis() - t0} chars=${part.length}")
+                send(pcm)
+            }
+        } catch (e: Exception) {
+            hub.note("голос: ${talkWhy(e)}, запасной голос Android")
+            send(speakAndroid(PipSay.shown(text)))
+        }
+        if (mine == gen && started) hub.sendAudio(audioPacket(2, seq, 2, ByteArray(0)))
     }
 
     private fun speakAndroid(text: String): ShortArray {
@@ -520,23 +544,6 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
         synchronized(done) { done.wait(20000) }
         if (!ok || !wav.isFile) throw TalkFail("Не удалось произнести ответ.")
         return resample(readWav(wav), 16000)
-    }
-
-    private fun stream(pcm16: ShortArray, mine: Int) {
-        val enc = Adpcm()
-        var seq = 0
-        hub.sendAudio(audioPacket(2, seq++, 1, ByteArray(0)))
-        var at = 0
-        while (at < pcm16.size) {
-            if (mine != gen) return
-            val n = minOf(320, pcm16.size - at) and 1.inv()
-            if (n <= 0) break
-            val slice = pcm16.copyOfRange(at, at + n)
-            hub.sendAudio(audioPacket(2, seq++, 0, enc.encode(slice)))
-            at += n
-            Thread.sleep(18)
-        }
-        if (mine == gen) hub.sendAudio(audioPacket(2, seq, 2, ByteArray(0)))
     }
 
     private fun ensureModel() {
@@ -666,299 +673,3 @@ fun TalkScreen(hub: PipHub) {
     }
 }
 
-@Composable
-fun TalkSettings() {
-    val ctx = LocalContext.current
-    val prefs = ctx.getSharedPreferences("pip", Context.MODE_PRIVATE)
-    var key by remember { mutableStateOf("") }
-    var base by remember { mutableStateOf(GigaUrl.migrate(prefs.getString("giga", GigaUrl.DEFAULT))) }
-    var saved by remember { mutableStateOf(Secret.load(ctx)) }
-    var hint by remember { mutableStateOf("") }
-    var check by remember { mutableStateOf("") }
-    var modelPick by remember { mutableStateOf(prefs.getString("giga_model", "auto") ?: "auto") }
-    var modelList by remember { mutableStateOf(prefs.getString("giga_models", null)?.let { GigaChatBrain.parseModels(it) } ?: emptyList()) }
-    val shownModel = if (modelList.isEmpty()) "модель ещё не запрошена" else GigaPick.pick(modelList, modelPick)
-    CardBox {
-        Text("Разговор", style = MaterialTheme.typography.titleMedium)
-        if (saved.isNotBlank()) {
-            Row(Modifier.padding(top = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Box(Modifier.size(10.dp).clip(CircleShape).background(Color(0xFF3DDC84)))
-                Text("Ключ подключён", color = Ink, modifier = Modifier.padding(start = 8.dp))
-            }
-            Text(GigaKey.mask(saved), color = Dim, modifier = Modifier.padding(top = 4.dp))
-            GigaKey.clientId(saved)?.let { Text("Client ID $it", color = Dim, modifier = Modifier.padding(top = 2.dp)) }
-            val at = Secret.savedAt(ctx)
-            if (at > 0) Text(
-                "Сохранён " + java.text.SimpleDateFormat("d MMMM yyyy, HH:mm", java.util.Locale("ru")).format(java.util.Date(at)),
-                color = Dim,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-        } else {
-            Text("Ключа нет: ответы будут учебные, без сети", color = Dim, modifier = Modifier.padding(top = 6.dp))
-        }
-        OutlinedTextField(key, { key = it }, label = { Text("Ключ авторизации GigaChat") }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true)
-        OutlinedTextField(base, { base = it }, label = { Text("Адрес сервера") }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true)
-        if (hint.isNotBlank()) Text(hint, color = Acc, modifier = Modifier.padding(top = 6.dp))
-        if (check.isNotBlank()) Text(check, color = Ink, modifier = Modifier.padding(top = 6.dp))
-        Text("Модель: $shownModel", color = Dim, modifier = Modifier.padding(top = 8.dp))
-        AccButton(if (modelPick == "auto") "Авто, Lite" else "Авто") {
-            modelPick = "auto"
-            prefs.edit().putString("giga_model", "auto").apply()
-        }
-        GigaPick.chat(modelList).forEach { m ->
-            AccButton(if (modelPick == m.id) "Сейчас ${m.id}" else m.id) {
-                modelPick = m.id
-                prefs.edit().putString("giga_model", m.id).apply()
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        AccButton("Сохранить ключ") {
-            val why = GigaKey.problem(key)
-            if (why != null) hint = why
-            else {
-            val clean = GigaKey.clean(key)
-            Secret.save(ctx, clean)
-            prefs.edit().putString("giga", GigaUrl.migrate(base)).apply()
-            key = ""
-            hint = ""
-            check = ""
-            saved = Secret.load(ctx)
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        AccButton("Проверить ключ") {
-            val current = Secret.load(ctx)
-            if (current.isBlank()) check = "Сначала сохраните ключ"
-            else {
-            check = "Проверяю…"
-            thread {
-                val result = try {
-                    val brain = GigaChatBrain(current, GigaUrl.migrate(base), prefs)
-                    val result = brain.check()
-                    android.os.Handler(android.os.Looper.getMainLooper()).post {
-                        modelList = brain.models(force = false)
-                    }
-                    result
-                } catch (e: Exception) { talkWhy(e) }
-                android.os.Handler(android.os.Looper.getMainLooper()).post { check = result }
-            }
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        AccButton("Удалить ключ") {
-            Secret.clear(ctx)
-            saved = ""
-            check = ""
-            hint = ""
-        }
-    }
-    SaluteSettings()
-    VoiceSettings()
-    MemorySettings()
-}
-
-@Composable
-fun SaluteSettings() {
-    val ctx = LocalContext.current
-    val prefs = ctx.getSharedPreferences("pip", Context.MODE_PRIVATE)
-    val hub = (ctx.applicationContext as? PipApp)?.hub
-    var key by remember { mutableStateOf("") }
-    var saved by remember { mutableStateOf(Secret.loadSalute(ctx)) }
-    var hint by remember { mutableStateOf("") }
-    var check by remember { mutableStateOf("") }
-    var voice by remember { mutableStateOf(prefs.getString("pip_salute_voice", SaluteVoice.FEMALE) ?: SaluteVoice.FEMALE) }
-    CardBox {
-        Text("Голос SaluteSpeech", style = MaterialTheme.typography.titleMedium)
-        if (saved.isNotBlank()) {
-            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(10.dp).clip(CircleShape).background(Color(0xFF3DDC84)))
-                Text("Ключ SaluteSpeech подключён", color = Ink, modifier = Modifier.padding(start = 8.dp))
-            }
-            Text(GigaKey.mask(saved), color = Dim, modifier = Modifier.padding(top = 4.dp))
-            GigaKey.clientId(saved)?.let { Text("Client ID $it", color = Dim, modifier = Modifier.padding(top = 2.dp)) }
-            val at = Secret.saluteAt(ctx)
-            if (at > 0) Text(
-                "Сохранён " + java.text.SimpleDateFormat("d MMMM yyyy, HH:mm", java.util.Locale("ru")).format(java.util.Date(at)),
-                color = Dim,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-        } else {
-            Text("Ключа нет: Пип говорит запасным голосом Android", color = Dim, modifier = Modifier.padding(top = 6.dp))
-        }
-        OutlinedTextField(key, { key = it }, label = { Text("Ключ авторизации SaluteSpeech") }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true)
-        if (hint.isNotBlank()) Text(hint, color = Acc, modifier = Modifier.padding(top = 6.dp))
-        if (check.isNotBlank()) Text(check, color = Ink, modifier = Modifier.padding(top = 6.dp))
-        Spacer(Modifier.height(8.dp))
-        AccButton("Сохранить ключ SaluteSpeech") {
-            val clean = GigaKey.clean(key)
-            if (clean.isBlank() || GigaKey.clientId(clean) == null) hint = "Нужен «Ключ авторизации» из проекта SaluteSpeech API в Studio, а не Client ID."
-            else {
-                Secret.saveSalute(ctx, clean)
-                key = ""
-                hint = ""
-                check = ""
-                saved = Secret.loadSalute(ctx)
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        AccButton("Проверить ключ SaluteSpeech") {
-            val current = Secret.loadSalute(ctx)
-            if (current.isBlank()) check = "Сначала сохраните ключ"
-            else {
-                check = "Проверяю…"
-                thread {
-                    val result = try { SaluteSpeech(current).check() } catch (e: Exception) { talkWhy(e) }
-                    android.os.Handler(android.os.Looper.getMainLooper()).post { check = result }
-                }
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        AccButton("Удалить ключ SaluteSpeech") {
-            Secret.clearSalute(ctx)
-            saved = ""
-            check = ""
-            hint = ""
-        }
-        Text("Голос Пипа", color = Dim, modifier = Modifier.padding(top = 12.dp))
-        listOf(SaluteVoice.FEMALE, SaluteVoice.NEUTRAL, SaluteVoice.MALE).forEach { kind ->
-            AccButton(if (voice == kind) "Сейчас ${SaluteVoice.label(kind)}" else SaluteVoice.label(kind)) {
-                voice = kind
-                prefs.edit().putString("pip_salute_voice", kind).apply()
-            }
-            Spacer(Modifier.height(8.dp))
-            AccButton("Послушать: ${SaluteVoice.label(kind)}") {
-                if (hub != null) thread {
-                    val session = (ctx.applicationContext as? PipApp)?.talk ?: TalkSession(ctx.applicationContext, hub)
-                    session.attach()
-                    try {
-                        session.speakAndPlay(kind)
-                    } catch (_: Exception) {
-                    }
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-        }
-    }
-}
-
-@Composable
-fun MemorySettings() {
-    val ctx = LocalContext.current
-    var on by remember { mutableStateOf(PipStore.enabled(ctx)) }
-    val facts = remember { mutableStateListOf<String>().also { it.addAll(PipStore.facts(ctx)) } }
-    var askFacts by remember { mutableStateOf(false) }
-    var askHistory by remember { mutableStateOf(false) }
-    CardBox {
-        Text("Память Пипа", style = MaterialTheme.typography.titleMedium)
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Память", color = Ink, modifier = Modifier.weight(1f))
-            Switch(on, {
-                on = it
-                PipStore.setEnabled(ctx, it)
-            })
-        }
-        Text(
-            if (on) "Пип помнит факты о хозяине и прошлые реплики. Факты хранятся только на телефоне."
-            else "Память выключена: новые факты не записываются, старые Пипу не читаются.",
-            color = Dim,
-            modifier = Modifier.padding(top = 6.dp),
-        )
-        if (facts.isEmpty()) Text("Пока ничего не запомнено.", color = Dim, modifier = Modifier.padding(top = 8.dp))
-        facts.toList().forEach { fact ->
-            FactRow(fact) {
-                facts.remove(fact)
-                PipStore.saveFacts(ctx, facts)
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        AccButton("Очистить память") { askFacts = true }
-        Spacer(Modifier.height(8.dp))
-        AccButton("Очистить историю") { askHistory = true }
-    }
-    if (askFacts) AlertDialog(
-        onDismissRequest = { askFacts = false },
-        title = { Text("Очистить память?") },
-        text = { Text("Пип забудет все факты о хозяине.") },
-        confirmButton = {
-            TextButton({
-                facts.clear()
-                PipStore.clearFacts(ctx)
-                askFacts = false
-            }) { Text("Очистить") }
-        },
-        dismissButton = { TextButton({ askFacts = false }) { Text("Отмена") } },
-    )
-    if (askHistory) AlertDialog(
-        onDismissRequest = { askHistory = false },
-        title = { Text("Очистить историю?") },
-        text = { Text("Прошлые реплики разговора будут стёрты.") },
-        confirmButton = {
-            TextButton({
-                PipStore.clearHistory(ctx)
-                askHistory = false
-            }) { Text("Очистить") }
-        },
-        dismissButton = { TextButton({ askHistory = false }) { Text("Отмена") } },
-    )
-}
-
-@Composable
-private fun FactRow(text: String, onDelete: () -> Unit) {
-    var dx by remember { mutableFloatStateOf(0f) }
-    Row(
-        Modifier.fillMaxWidth().padding(top = 6.dp).pointerInput(text) {
-            detectHorizontalDragGestures(
-                onDragEnd = {
-                    if (dx < -80f) onDelete()
-                    dx = 0f
-                },
-                onHorizontalDrag = { _, amount -> dx += amount },
-            )
-        },
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(text, color = Ink, modifier = Modifier.weight(1f))
-        IconButton(onDelete) { Icon(Icons.Filled.Close, contentDescription = "удалить факт") }
-    }
-}
-
-@Composable
-fun VoiceSettings() {
-    val ctx = LocalContext.current
-    val prefs = ctx.getSharedPreferences("pip", Context.MODE_PRIVATE)
-    val hub = (ctx.applicationContext as? PipApp)?.hub
-    var pitch by remember { mutableStateOf(prefs.getFloat("pip_pitch", 1.3f)) }
-    var rate by remember { mutableStateOf(prefs.getFloat("pip_rate", 1.07f)) }
-    var voice by remember { mutableStateOf(prefs.getString("pip_voice", "") ?: "") }
-    var voices by remember { mutableStateOf(listOf<String>()) }
-    var hint by remember { mutableStateOf("") }
-    DisposableEffect(Unit) {
-        var engine: TextToSpeech? = null
-        engine = TextToSpeech(ctx) { status ->
-            if (status != TextToSpeech.SUCCESS) { hint = "Голосовой движок не запустился."; return@TextToSpeech }
-            val ru = try { engine?.voices?.filter { it.locale.language == "ru" }.orEmpty() } catch (_: Exception) { emptyList() }
-            voices = ru.map { it.name }
-            hint = if (ru.isEmpty()) "Русского голоса нет. Установите голосовой пакет в настройках синтеза речи телефона."
-            else if (ru.none { !it.isNetworkConnectionRequired }) "Есть только сетевой русский голос. Для речи без сети установите голосовой пакет."
-            else ""
-        }
-        onDispose { engine?.shutdown() }
-    }
-    CardBox {
-        Text("Голос Пипа", style = MaterialTheme.typography.titleMedium)
-        Text("Высота ${"%.2f".format(pitch)}, скорость ${"%.2f".format(rate)}", color = Dim, modifier = Modifier.padding(top = 6.dp))
-        androidx.compose.material3.Slider(pitch, { pitch = it; prefs.edit().putFloat("pip_pitch", it).apply() }, valueRange = 0.8f..1.6f)
-        androidx.compose.material3.Slider(rate, { rate = it; prefs.edit().putFloat("pip_rate", it).apply() }, valueRange = 0.8f..1.3f)
-        if (hint.isNotBlank()) Text(hint, color = Acc, modifier = Modifier.padding(top = 6.dp))
-        voices.forEach { name ->
-            AccButton(if (voice == name) "Сейчас $name" else name) {
-                voice = name
-                prefs.edit().putString("pip_voice", name).apply()
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        AccButton("Послушать") {
-            if (hub != null) ((ctx.applicationContext as? PipApp)?.talk ?: TalkSession(ctx.applicationContext, hub)).preview()
-        }
-    }
-}

@@ -242,7 +242,7 @@ void *pip_pet(void) { return &s.pet; }
 static void say(int sound)
 {
     if (sound < 0 || !FEAT(PIP_F_VOICE)) return;
-    voice_say(sound);
+    voice_say_why(sound, "mood");
     s.last_voice = s.t;
 }
 
@@ -1052,6 +1052,7 @@ static void touch_cb(lv_event_t *e)
     }
     if (code == LV_EVENT_PRESSED) {
         pip_seen(); /* a dark screen wakes, and this same press may still become push-to-talk */
+        if (voice_find_active()) voice_find_stop();
         ptt_prelude();
         ptt_btn("touch", "down", 0, "prelude");
         s.sx = s.fx, s.sy = s.fy;
