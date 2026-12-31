@@ -72,7 +72,7 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
     fun attach() {
         hub.onAudio = { pkt -> onUp(pkt) }
         hub.onTalkLine = { line -> onLine(line) }
-        if (tts == null) tts = TextToSpeech(app) { }
+        if (tts == null) tts = TextToSpeech(app) { status -> if (status == TextToSpeech.SUCCESS) tune(tts!!) }
         ensureModel()
     }
 
@@ -127,13 +127,15 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
             status = "Думаю"
             val key = Secret.load(app)
             val brain: Brain = if (key.isBlank()) DemoBrain() else GigaChatBrain(key, prefsBase(), app.getSharedPreferences("pip", Context.MODE_PRIVATE))
+            if (brain is GigaChatBrain) brain.scene = scene()
             val reply = brain.answer(history, said)
+            val spoken = PipSay.clean(reply.text).ifBlank { "Я слушаю." }
             if (brain is GigaChatBrain) hub.note("модель ${brain.lastModel}")
             history.add("user" to said)
-            history.add("assistant" to reply.text)
-            bubbles.add(Bubble(false, reply.text))
+            history.add("assistant" to spoken)
+            bubbles.add(Bubble(false, spoken))
             status = "Пип говорит"
-            val voice = speak(reply.text)
+            val voice = speak(spoken)
             stream(voice)
             hub.send(Protocol.op("say", mapOf("mood" to reply.mood, "gest" to reply.gesture)))
             status = "Нажмите и держите, чтобы говорить"
@@ -150,6 +152,59 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
         error = why
         status = "Ошибка"
         hub.send(Protocol.op("oops"))
+    }
+
+    fun preview() {
+        attach()
+        thread {
+            try {
+                var wait = 0
+                while (tts == null && wait < 30) { Thread.sleep(100); wait++ }
+                Thread.sleep(400)
+                status = "Пип говорит"
+                stream(speak("Привет! Я Пип, я живу на твоих ключах. Возьмёшь меня гулять?"))
+                hub.send(Protocol.op("say", mapOf("mood" to "happy", "gest" to "yes")))
+                status = "Нажмите и держите, чтобы говорить"
+            } catch (e: Exception) {
+                fail(talkWhy(e))
+            }
+        }
+    }
+
+    private fun scene(): String {
+        val s = hub.state
+        val w = hub.weather
+        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        val day = when (hour) {
+            in 5..11 -> "утро"
+            in 12..17 -> "день"
+            in 18..22 -> "вечер"
+            else -> "ночь"
+        }
+        val weather = if (w.temp != null && w.city.isNotBlank()) "Погода сейчас: ${w.city}, ${w.temp} градусов."
+        else "Погода сейчас приложению неизвестна."
+        val bat = if (s.bat < 0) "заряд неизвестен" else "заряд ${s.bat} процентов" + if (s.chg) ", идёт зарядка" else ""
+        return "Сейчас у Пипа лицо ${s.mood}, шагов ${s.steps}, $bat, время суток: $day. $weather " +
+            "Сытость, силы, веселье, любовь и желание гулять приложение с Пипа пока не получает, не выдумывай точные цифры. " +
+            "Вплетай состояние иногда, не в каждом ответе. На вопрос о погоде отвечай настоящей погодой, если она известна."
+    }
+
+    private fun tune(engine: TextToSpeech) {
+        val prefs = app.getSharedPreferences("pip", Context.MODE_PRIVATE)
+        engine.setPitch(prefs.getFloat("pip_pitch", 1.3f))
+        engine.setSpeechRate(prefs.getFloat("pip_rate", 1.07f))
+        val want = prefs.getString("pip_voice", null)
+        val voices = try { engine.voices } catch (_: Exception) { null } ?: return
+        val ru = voices.filter { it.locale.language == "ru" }
+        val chosen = ru.firstOrNull { it.name == want } ?: ru
+            .sortedWith(compareByDescending<android.speech.tts.Voice> { !it.isNetworkConnectionRequired }.thenByDescending { it.quality })
+            .let { ranked ->
+                ranked.firstOrNull { v ->
+                    val n = (v.name + " " + (v.features?.joinToString(" ") ?: "")).lowercase()
+                    n.contains("female") || n.contains("woman") || n.contains("girl") || n.contains("milena") || n.contains("alyona")
+                } ?: ranked.firstOrNull()
+            }
+        if (chosen != null) engine.voice = chosen
     }
 
     private fun prefsBase(): String =
@@ -175,6 +230,7 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
     private fun speak(text: String): ShortArray {
         val engine = tts ?: throw TalkFail("Голос Android ещё не готов.")
         engine.language = Locale("ru", "RU")
+        tune(engine)
         val wav = File(app.cacheDir, "pip-reply.wav")
         val done = Object()
         var ok = false
@@ -420,6 +476,48 @@ fun TalkSettings() {
             saved = ""
             check = ""
             hint = ""
+        }
+    }
+    VoiceSettings()
+}
+
+@Composable
+fun VoiceSettings() {
+    val ctx = LocalContext.current
+    val prefs = ctx.getSharedPreferences("pip", Context.MODE_PRIVATE)
+    val hub = (ctx.applicationContext as? PipApp)?.hub
+    var pitch by remember { mutableStateOf(prefs.getFloat("pip_pitch", 1.3f)) }
+    var rate by remember { mutableStateOf(prefs.getFloat("pip_rate", 1.07f)) }
+    var voice by remember { mutableStateOf(prefs.getString("pip_voice", "") ?: "") }
+    var voices by remember { mutableStateOf(listOf<String>()) }
+    var hint by remember { mutableStateOf("") }
+    DisposableEffect(Unit) {
+        var engine: TextToSpeech? = null
+        engine = TextToSpeech(ctx) { status ->
+            if (status != TextToSpeech.SUCCESS) { hint = "Голосовой движок не запустился."; return@TextToSpeech }
+            val ru = try { engine?.voices?.filter { it.locale.language == "ru" }.orEmpty() } catch (_: Exception) { emptyList() }
+            voices = ru.map { it.name }
+            hint = if (ru.isEmpty()) "Русского голоса нет. Установите голосовой пакет в настройках синтеза речи телефона."
+            else if (ru.none { !it.isNetworkConnectionRequired }) "Есть только сетевой русский голос. Для речи без сети установите голосовой пакет."
+            else ""
+        }
+        onDispose { engine?.shutdown() }
+    }
+    CardBox {
+        Text("Голос Пипа", style = MaterialTheme.typography.titleMedium)
+        Text("Высота ${"%.2f".format(pitch)}, скорость ${"%.2f".format(rate)}", color = Dim, modifier = Modifier.padding(top = 6.dp))
+        androidx.compose.material3.Slider(pitch, { pitch = it; prefs.edit().putFloat("pip_pitch", it).apply() }, valueRange = 0.8f..1.6f)
+        androidx.compose.material3.Slider(rate, { rate = it; prefs.edit().putFloat("pip_rate", it).apply() }, valueRange = 0.8f..1.3f)
+        if (hint.isNotBlank()) Text(hint, color = Acc, modifier = Modifier.padding(top = 6.dp))
+        voices.forEach { name ->
+            AccButton(if (voice == name) "Сейчас $name" else name) {
+                voice = name
+                prefs.edit().putString("pip_voice", name).apply()
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        AccButton("Послушать") {
+            if (hub != null) TalkSession(ctx.applicationContext, hub).preview()
         }
     }
 }

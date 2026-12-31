@@ -1,0 +1,77 @@
+package pet.keypip
+
+/** Turns a model reply into spoken Russian and a mood. The tag and emoji must not be shown or spoken. */
+object PipSay {
+    val moods = listOf("happy", "sad", "surprised", "curious", "content", "angry", "sleepy")
+    private val keepLatin = setOf("bluetooth", "usb")
+
+    fun parse(raw: String): Reply {
+        val text = raw.trim()
+        var mood = "content"
+        var say = text
+        val json = jsonObject(text)
+        if (json != null) {
+            say = json.optString("say").ifBlank { text }
+            val m = json.optString("mood").lowercase()
+            if (m in moods) mood = m
+        } else {
+            val found = moodAtEdge(text)
+            if (found != null) {
+                mood = found.first
+                say = found.second
+            }
+        }
+        say = clean(say)
+        if (say.isBlank()) say = "Я слушаю."
+        val gesture = when (mood) {
+            "happy", "content" -> "yes"
+            "sad", "angry" -> "no"
+            else -> ""
+        }
+        return Reply(say, mood, gesture)
+    }
+
+    fun clean(text: String): String {
+        val noEmoji = buildString {
+            var i = 0
+            while (i < text.length) {
+                val cp = text.codePointAt(i)
+                i += Character.charCount(cp)
+                if (pictograph(cp)) continue
+                appendCodePoint(cp)
+            }
+        }
+        val noMark = noEmoji.replace(Regex("[*_#`]"), " ")
+        val words = noMark.split(Regex("\\s+")).filter { word ->
+            val latin = word.filter { it in 'A'..'Z' || it in 'a'..'z' }
+            latin.isEmpty() || latin.lowercase() in keepLatin || word.any { it in 'А'..'я' || it == 'ё' || it == 'Ё' }
+        }
+        return words.joinToString(" ").replace(Regex("\\s+"), " ").trim()
+    }
+
+    private fun jsonObject(text: String): org.json.JSONObject? {
+        val start = text.indexOf('{')
+        val end = text.lastIndexOf('}')
+        if (start < 0 || end <= start) return null
+        return try {
+            val o = org.json.JSONObject(text.substring(start, end + 1))
+            if (o.has("say")) o else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun moodAtEdge(text: String): Pair<String, String>? {
+        val moodAlt = moods.joinToString("|")
+        val start = Regex("^\\s*\\[?($moodAlt)\\]?\\s*[:\\-]?\\s*", RegexOption.IGNORE_CASE).find(text)
+        if (start != null) return start.groupValues[1].lowercase() to text.substring(start.range.last + 1)
+        val end = Regex("\\s*\\[?($moodAlt)\\]?\\s*$", RegexOption.IGNORE_CASE).find(text)
+        if (end != null) return end.groupValues[1].lowercase() to text.substring(0, end.range.first)
+        return null
+    }
+
+    private fun pictograph(cp: Int): Boolean {
+        if (cp == 0x200D || cp == 0xFE0E || cp == 0xFE0F || cp in 0x1F3FB..0x1F3FF) return true
+        return cp in 0x1F300..0x1FAFF || cp in 0x2600..0x27BF || cp in 0x2300..0x23FF || cp in 0x2B50..0x2B55
+    }
+}

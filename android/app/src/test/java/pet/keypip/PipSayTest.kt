@@ -1,0 +1,35 @@
+package pet.keypip
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Test
+
+class PipSayTest {
+    @Test fun trailingMoodOnTheSameLineIsRemoved() {
+        val r = PipSay.parse("Привет-привет! Я тут, мой маленький друг. happy")
+        assertEquals("Привет-привет! Я тут, мой маленький друг.", r.text)
+        assertEquals("happy", r.mood)
+        assertFalse(r.text.contains("happy"))
+    }
+
+    @Test fun emojiAndLatinAreRemovedBeforeSpeech() {
+        val r = PipSay.parse("...для игр! 😊 weather неизвестна happy")
+        assertEquals("...для игр! неизвестна", r.text)
+        assertEquals("happy", r.mood)
+        assertFalse(r.text.contains("weather"))
+        assertFalse(r.text.contains("😊"))
+    }
+
+    @Test fun jsonAndBracketTags() {
+        val json = PipSay.parse("""{"say":"Пойдём гулять?","mood":"curious"}""")
+        assertEquals("Пойдём гулять?", json.text)
+        assertEquals("curious", json.mood)
+        val tagged = PipSay.parse("[sleepy] Я уже клюю носом.")
+        assertEquals("Я уже клюю носом.", tagged.text)
+        assertEquals("sleepy", tagged.mood)
+    }
+
+    @Test fun brandNamesStay() {
+        assertEquals("Bluetooth и USB на месте", PipSay.clean("Bluetooth и USB на месте"))
+    }
+}
