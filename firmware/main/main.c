@@ -13,6 +13,7 @@
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "esp_pm.h"
+#include "driver/usb_serial_jtag.h"
 #include "esp_task_wdt.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -494,7 +495,32 @@ static bool pmu_pwr_pressed(void)
 /* While the screen is lit the chip runs flat out (the face needs both cores at 240 MHz); dark, these locks go and
    it drops to 80 MHz and light-sleeps between wakeups, unless something else holds it (Bluetooth between its radio
    events, an open I2S, the USB host on the debug port). */
-static esp_pm_lock_handle_t lit_cpu, lit_awake;
+static esp_pm_lock_handle_t lit_cpu, lit_awake, usb_awake;
+static bool usb_lock_held;
+static int usb_logged = -1;
+
+/* VBUS or a live USB Serial/JTAG host: never light-sleep, or COM5 enumerates and then goes silent. */
+static bool usb_present(void)
+{
+    return bat.usb || usb_serial_jtag_is_connected();
+}
+
+static void usb_pm_apply(void)
+{
+    bool present = usb_present();
+    if (present && !usb_lock_held && usb_awake) {
+        esp_pm_lock_acquire(usb_awake);
+        usb_lock_held = true;
+    } else if (!present && usb_lock_held && usb_awake) {
+        esp_pm_lock_release(usb_awake);
+        usb_lock_held = false;
+    }
+    if (usb_logged != (int)present) {
+        usb_logged = (int)present;
+        ESP_LOGI(TAG, "usb: present=%d pm_lock=%d", present ? 1 : 0, usb_lock_held ? 1 : 0);
+        board_nudge();
+    }
+}
 static void pm_start(void)
 {
     esp_pm_config_t pm = {.max_freq_mhz = 240, .min_freq_mhz = 80, .light_sleep_enable = true};
@@ -502,6 +528,7 @@ static void pm_start(void)
     if (e != ESP_OK) ESP_LOGW(TAG, "power management off: %s", esp_err_to_name(e));
     esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "lit", &lit_cpu);
     esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "lit", &lit_awake);
+    esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "usb", &usb_awake);
     esp_pm_lock_acquire(lit_cpu), esp_pm_lock_acquire(lit_awake);
     esp_pm_sleep_cbs_register_config_t cbs = {
         .enter_cb = sleep_entered, .exit_cb = sleep_left,
@@ -523,6 +550,7 @@ static void pm_lit(bool lit)
     if (lit) esp_pm_lock_acquire(lit_cpu), esp_pm_lock_acquire(lit_awake);
     else esp_pm_lock_release(lit_awake), esp_pm_lock_release(lit_cpu);
     ESP_LOGI(TAG, "chip %s", lit ? "awake" : "sleeping between wakeups");
+    usb_pm_apply(); /* cable in: keep the USB lock even after the lit locks drop */
     board_nudge();
 }
 
@@ -573,16 +601,17 @@ static void sensors_task(void *arg)
         if (theme_index() != theme_saved) save_theme = theme_index();
         /* buttons are read in the LVGL task: this loop used to sample them, then block on the UI
            lock, and a tap that happened while it was blocked never reached the screen */
-        /* lit: battery every 2 s. dark: full gauge every 45 s, USB plug/unplug every 1 s */
+        /* lit: battery every 2 s. dark: full gauge every 45 s, VBUS every 100 ms */
         if (power) {
             int64_t bat_every = panel_want ? 2000000 : 45000000;
             if (now - last_bat > bat_every) last_bat = now, pmu_battery();
-            else if (!panel_want && now - last_usb > 1000000) {
+            else if (!panel_want && now - last_usb > 100000) { /* VBUS every 100 ms: plug-in must restore COM5 before light sleep */
                 last_usb = now;
                 int s1 = pmu_get(AXP_STATUS1);
-                if (s1 >= 0 && ((s1 & 0x20) != 0) != bat.usb) last_bat = now, pmu_battery(), board_nudge();
+                if (s1 >= 0 && ((s1 & 0x20) != 0) != bat.usb) last_bat = now, pmu_battery();
             }
         }
+        usb_pm_apply();
         pip_info_t in;
         pip_get_info(&in);
         panel_want = pip_display_level();

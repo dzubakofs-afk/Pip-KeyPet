@@ -752,7 +752,7 @@ static void debug_task(void *arg)
     debug_th = xTaskGetCurrentTaskHandle();
     for (;;) {
         uint8_t buf[64];
-        /* USB host on the port: keep the 50 ms command poll and the 1 s @S dump, even with the glass off.
+        /* VBUS or a USB Serial/JTAG host: keep the 50 ms command poll and the 1 s @S dump, even with the glass off.
            Dark and no USB: 1.5 s, no @S, so this task is not a 20 Hz wakeup. BLE commands call board_nudge. */
         bool usb = usb_serial_jtag_is_connected() || board_usb();
         bool quiet = board_dark() && !usb;
