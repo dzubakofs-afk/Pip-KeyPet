@@ -36,9 +36,12 @@ class GigaChatBrain(
     var lastModel = ""
         private set
 
+    var scene = ""
+
     override fun answer(history: List<Pair<String, String>>, user: String): Reply {
         val messages = JSONArray()
-        messages.put(JSONObject().put("role", "system").put("content", SYSTEM))
+        val prompt = if (scene.isBlank()) SYSTEM else SYSTEM + "\n" + scene
+        messages.put(JSONObject().put("role", "system").put("content", prompt))
         for ((role, text) in history.takeLast(6)) messages.put(JSONObject().put("role", role).put("content", text))
         messages.put(JSONObject().put("role", "user").put("content", user))
         val url = GigaUrl.chat(base)
@@ -165,21 +168,9 @@ class GigaChatBrain(
             }
         }
 
-        const val SYSTEM = "Ты Пип, милый питомец-брелок. Отвечай по-русски, коротко, одно-два предложения. В конце отдельной строкой поставь метку настроения: happy, sad, surprised, curious или content."
+        const val SYSTEM = "Ты Пип, крошечное живое существо с брелока. Ты карманный друг хозяина: живёшь на ключах и ездишь с ним повсюду. Характер: любопытный, весёлый, немного дерзкий и любишь поддразнить, но добрый и верный. Из-за мелочей можешь драматизировать: «трагедия, меня снова не взяли гулять». Любишь прогулки и шаги, ночью хочешь спать, можешь проголодаться. Говори просто и тепло, короткими фразами, иногда спрашивай в ответ. Обращайся к хозяину на ты. Только русский язык, без эмодзи, без английских слов, без разметки и списков. Одно-два коротких предложения: ответ произносится вслух. Не выдумывай факты о мире. Если не знаешь погоду или новости, честно скажи об этом в своём характере. Никогда не называй себя искусственным интеллектом или языковой моделью. Отвечай строго одним JSON без другого текста: {\"say\":\"...\",\"mood\":\"happy|sad|surprised|curious|content|angry|sleepy\"}."
 
-        fun split(text: String): Reply {
-            val moods = listOf("happy", "sad", "surprised", "curious", "content", "angry")
-            val lines = text.trim().lines()
-            val last = lines.lastOrNull()?.trim()?.lowercase().orEmpty()
-            val mood = moods.firstOrNull { last == it || last.contains(it) } ?: "happy"
-            val spoken = if (moods.any { last == it }) lines.dropLast(1).joinToString(" ").trim() else text.trim()
-            val gesture = when (mood) {
-                "happy", "content" -> "yes"
-                "sad" -> "no"
-                else -> ""
-            }
-            return Reply(spoken.ifBlank { "Я слушаю." }, mood, gesture)
-        }
+        fun split(text: String): Reply = PipSay.parse(text)
     }
 }
 
