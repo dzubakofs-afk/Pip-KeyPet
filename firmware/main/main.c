@@ -826,16 +826,40 @@ static void rows_out(int y1, int y2, const uint16_t *src)
 /* sends the changed rows: on the next blanking, in one go (one address window, the SPI driver streams the rest).
    Above LVGL's priority so it starts the moment the pulse comes. (Pausing the face meanwhile was tried: the stream
    got no faster, the face 8 ms slower.) */
+/* QSPI param writes use the same opcode packing as the CO5300 driver. No deep standby: waking from it
+   re-inits the panel, and that polling transfer is rejected (txdata > host maximum), leaving the glass black. */
+static esp_err_t panel_cmd(int cmd)
+{
+    return esp_lcd_panel_io_tx_param(lcd_io, 0x02 << 24 | (cmd & 0xff) << 8, NULL, 0);
+}
+
+static esp_err_t panel_reinit(void)
+{
+    esp_err_t rc = esp_lcd_panel_reset(lcd_panel);
+    if (rc == ESP_OK) rc = esp_lcd_panel_init(lcd_panel);
+    if (rc == ESP_OK) rc = esp_lcd_panel_disp_on_off(lcd_panel, true);
+    return rc;
+}
+
 static void panel_sleep(bool sleep)
 {
-    /* CO5300 driver: Display Off, then Sleep In / deep standby. Wake resets the panel if it went to standby. */
+    int64_t t0 = esp_timer_get_time();
+    esp_err_t rc = ESP_OK;
     if (sleep) {
         brightness(0);
-        esp_lcd_panel_disp_on_off(lcd_panel, false);
-        esp_lcd_panel_disp_sleep(lcd_panel, true);
+        rc = esp_lcd_panel_disp_on_off(lcd_panel, false);
+        if (rc == ESP_OK) rc = panel_cmd(0x10); /* SLPIN, not DSTBON */
+        if (rc == ESP_OK) vTaskDelay(pdMS_TO_TICKS(120));
+        if (rc != ESP_OK) ESP_LOGW(TAG, "panel sleep rc=%d", (int)rc);
     } else {
-        esp_lcd_panel_disp_sleep(lcd_panel, false);
-        esp_lcd_panel_disp_on_off(lcd_panel, true);
+        rc = panel_cmd(0x11); /* SLPOUT */
+        if (rc == ESP_OK) vTaskDelay(pdMS_TO_TICKS(120));
+        if (rc == ESP_OK) rc = esp_lcd_panel_disp_on_off(lcd_panel, true);
+        if (rc != ESP_OK) {
+            ESP_LOGW(TAG, "panel wake failed rc=%d, full reset", (int)rc);
+            rc = panel_reinit();
+        }
+        ESP_LOGI(TAG, "panel wake rc=%d in %lld us", (int)rc, (long long)(esp_timer_get_time() - t0));
     }
 }
 
