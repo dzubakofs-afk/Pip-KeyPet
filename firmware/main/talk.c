@@ -148,6 +148,15 @@ static void send_pkt(uint8_t flags, const uint8_t *payload, int n)
     up_bytes += (uint32_t)n;
 }
 
+void ptt_cancel(const char *why)
+{
+    if (state != ST_LISTEN) return;
+    note_cancel();
+    hush();
+    enter(ST_IDLE);
+    ESP_LOGI(TAG, "ptt cancel why=%s", why && why[0] ? why : "short");
+}
+
 void ptt_hold(bool on)
 {
     if (on) {

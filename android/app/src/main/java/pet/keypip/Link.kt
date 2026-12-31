@@ -482,7 +482,7 @@ class PipHub(private val app: Context) : PipLink {
                 /* событие с Пипа главнее локального ползунка: иначе старое значение затирает новое */
                 state = state.copy(
                     vol = Protocol.intField(line, "vol") ?: state.vol,
-                    bright = Protocol.intField(line, "bri") ?: state.bright,
+                    /* bri в событии — яркость панели после автозатемнения, не сохранённая настройка */
                     mute = Protocol.intField(line, "mute")?.let { it != 0 } ?: state.mute,
                 )
             }

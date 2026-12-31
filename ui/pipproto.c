@@ -110,7 +110,7 @@ void pip_dev_init(pip_dev_t *d)
     d->pttsnd = 1;
     d->privacy = 1;
     d->bat = -1;
-    snprintf(d->fw, sizeof d->fw, "1.8.1");
+    snprintf(d->fw, sizeof d->fw, "1.8.2");
     snprintf(d->mood, sizeof d->mood, "content");
     snprintf(d->crash, sizeof d->crash, "питание");
 }

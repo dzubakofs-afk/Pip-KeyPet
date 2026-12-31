@@ -270,7 +270,14 @@ private fun VoiceCard() {
     var note by remember { mutableStateOf("") }
     var progress by remember { mutableFloatStateOf(-1f) }
     var allVoices by remember { mutableStateOf(false) }
+    var playing by remember {
+        val voice = PiperVoices.chosen(ctx)
+        mutableStateOf(if (PiperVoices.ready(ctx, voice)) "Играет: ${voice.title}" else "Играет: запасной голос Android — модель не скачана")
+    }
+    var playError by remember { mutableStateOf(VoiceStatus.error) }
     CardBox {
+        Text(playing, color = Ink, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (playError.isNotBlank()) Text(playError, color = Dim, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
         val shown = if (allVoices) PiperVoices.all else PiperVoices.all.filter { it.id == chosen }
         shown.forEach { voice ->
             val ready = PiperVoices.ready(ctx, voice)
@@ -286,7 +293,14 @@ private fun VoiceCard() {
                     thread {
                         val session = (ctx.applicationContext as PipApp).talk
                         session.attach()
-                        try { session.speakAndPlay(voice.id) } catch (_: Exception) {}
+                        try { session.speakAndPlay(voice.id) } catch (t: Throwable) {
+                            VoiceStatus.error = t.message ?: t.javaClass.simpleName
+                            VoiceStatus.line = "Играет: запасной голос Android — ${VoiceStatus.error}"
+                        }
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            playing = VoiceStatus.line
+                            playError = VoiceStatus.error
+                        }
                     }
                 }.padding(8.dp))
             }

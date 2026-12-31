@@ -37,6 +37,7 @@
             </intent-filter>
         </activity>
         <service android:name=".PipService" android:exported="false" android:foregroundServiceType="connectedDevice"/>
+        <service android:name=".TtsService" android:exported="false" android:process=":tts"/>
         <service
             android:name=".PipNotes"
             android:exported="true"
