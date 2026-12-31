@@ -1,6 +1,7 @@
 #include "voice.h"
 #include <math.h>
 #include <stdbool.h>
+#include <stdio.h>
 #include <string.h>
 
 #define MAX_SYL 14
@@ -35,6 +36,7 @@ static struct {
     float clip_gain;
     int find_left;       /* beeps still to play, including the one sounding now */
     int find_wait;       /* samples of silence before the next search beep */
+    int find_i;          /* which repeat is sounding, 1..3 */
     bool find;
     bool ptt_sound;
     const char *why;
@@ -154,10 +156,15 @@ __attribute__((weak)) void voice_note(int sound, const char *why)
     (void)why;
 }
 
+__attribute__((weak)) void voice_find_log(const char *line) { (void)line; }
+__attribute__((weak)) void board_find_flash_stop(void) {}
+
 void voice_say_why(int sound, const char *why)
 {
     if (sound < 0 || sound >= VOICE_COUNT) return;
+    if (v.find && (!why || strcmp(why, "find"))) return; /* the search melody is not interrupted */
     if (!v.find && voice_low_bat()) return;
+    if (!v.find && v.muted) return;
     v.why = why && why[0] ? why : "ui";
     v.pending = sound;
 }
@@ -169,18 +176,27 @@ void voice_find_start(void)
     v.find = true;
     v.find_left = 3;
     v.find_wait = 0;
+    v.find_i = 1;
+    v.i = v.cur.n; /* a new search cuts whatever was sounding, including an older search */
     v.pending = VOICE_ALARM;
     v.why = "find";
 }
 
-void voice_find_stop(void)
+void voice_find_stop_why(const char *why)
 {
+    if (!v.find) return;
     v.find = false;
     v.find_left = 0;
     v.find_wait = 0;
     if (v.pending == VOICE_ALARM) v.pending = -1;
     v.i = v.cur.n;
+    char line[48];
+    snprintf(line, sizeof line, "find stop why=%s", why && why[0] ? why : "stop");
+    voice_find_log(line);
+    board_find_flash_stop();
 }
+
+void voice_find_stop(void) { voice_find_stop_why("stop"); }
 
 bool voice_find_active(void) { return v.find; }
 void voice_set_ptt_sound(bool on) { v.ptt_sound = on; }
@@ -231,10 +247,15 @@ bool voice_render(int16_t *out, int n)
         if (v.find_wait > 0) v.find_wait -= n;
         else if (v.find_left > 1) {
             v.find_left--;
+            v.find_i++;
             v.pending = VOICE_ALARM;
             v.why = "find";
             v.find_wait = v.rate; /* about a second of quiet between the three beeps */
-        } else v.find = false, v.find_left = 0;
+        } else {
+            v.find = false, v.find_left = 0;
+            voice_find_log("find done");
+            board_find_flash_stop();
+        }
     }
     int sound = v.pending;
     if (sound >= 0) {
@@ -243,6 +264,11 @@ bool voice_render(int16_t *out, int n)
         v.i = 0;
         v.t = 0;
         voice_note(sound, v.why);
+        if (v.find && sound == VOICE_ALARM) {
+            char line[32];
+            snprintf(line, sizeof line, "find beep i=%d/3", v.find_i);
+            voice_find_log(line);
+        }
     }
     bool loud = false;
     const float dt = 1.0f / v.rate;

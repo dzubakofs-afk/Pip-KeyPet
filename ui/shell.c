@@ -1756,7 +1756,7 @@ void shell_button(int id)
 {
     bool dark = !pip_display_on();
     pip_seen();
-    if (voice_find_active()) { voice_find_stop(); return; } /* a press stops the search alarm */
+    if (voice_find_active()) { voice_find_stop_why(dark ? "wake" : "button"); return; } /* a press stops the search alarm */
     if (dark) return; /* the press that wakes the screen does nothing else */
     if (phone_button(id)) return; /* a call, the pairing or a banner answers first */
     lv_obj_t *now = lv_screen_active();

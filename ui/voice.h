@@ -31,6 +31,7 @@ void voice_say(int sound);       /* replaces whatever is playing */
 void voice_say_why(int sound, const char *why); /* same, and the log line names why */
 void voice_find_start(void);    /* search alarm: three loud beeps, ignores mute and the saved volume */
 void voice_find_stop(void);
+void voice_find_stop_why(const char *why);
 bool voice_find_active(void);
 void voice_set_ptt_sound(bool on); /* the listen beep; the saved choice, default on */
 bool voice_ptt_sound(void);

@@ -239,10 +239,32 @@ void pip_feature(int f, bool on) { s.feat_off = on ? s.feat_off & ~(1u << f) : s
 bool pip_feature_on(int f) { return FEAT(f); }
 void *pip_pet(void) { return &s.pet; }
 
+static float woke_at = -100; /* s.t when the screen last came back; mood sounds wait a moment */
+static float last_mood_snd = -1000;
+
+static bool quiet_hour(void)
+{
+    int h = pet_hour(s.pet.last, s.tz);
+    return h >= 23 || h < 7;
+}
+
 static void say(int sound)
 {
     if (sound < 0 || !FEAT(PIP_F_VOICE)) return;
+    if (voice_find_active() || voice_muted()) return;
     voice_say_why(sound, "mood");
+    s.last_voice = s.t;
+}
+
+/* Spontaneous comments, and the boot yawn: not in the first seconds, not at night, not twice in 10 minutes. */
+static void say_mood(int sound, const char *why)
+{
+    if (sound < 0 || !FEAT(PIP_F_VOICE)) return;
+    if (voice_find_active() || voice_muted() || quiet_hour()) return;
+    if (s.t < 8 || s.t - woke_at < 4) return;
+    if (s.t - last_mood_snd < 600) return;
+    last_mood_snd = s.t;
+    voice_say_why(sound, why);
     s.last_voice = s.t;
 }
 
@@ -254,7 +276,7 @@ static void react(int mood, float secs, const char *name)
     s.react_name = name;
     if (!fresh) return; /* petting refreshes the same reaction every frame */
     /* Plug-in stays a happy face. The only sound is the user's clip (charge.c); the old "nom" is gone. */
-    if (name && !strcmp(name, "charging")) return;
+    if (name && (!strcmp(name, "charging") || !strcmp(name, "found"))) return; /* find has its own melody */
     static const struct { const char *name; int sound; } said[] = {
         {"yum", VOICE_NOM}, {"blown", VOICE_OH}, {"too full", VOICE_BURP}, {"dislikes you", VOICE_HMPH}, {"time's up", VOICE_ALARM},
         {"fed up", VOICE_GROWL}, {"pet", VOICE_PURR}, {"meet", VOICE_HM}, {"face down", VOICE_YAWN}, {"won", VOICE_HAPPY}, {"lost", VOICE_SAD},
@@ -362,11 +384,15 @@ int pip_display_level(void)
     return lv;
 }
 
+static void press_reset(void);
+
 static void light_up(void)
 {
+    bool was_dark = s.dark;
     pw.idle = 0, pw.dozed = pw.dim = false;
     s.dark = false;
     s.dark_in = s.imu.face_down && FEAT(PIP_F_FACEDOWN) ? DARK_AGAIN_S : 0;
+    if (was_dark) woke_at = s.t, press_reset();
 }
 
 void pip_seen(void)
@@ -611,6 +637,7 @@ static void power(float dt)
     pw.dim = pw.idle > pw.after - fminf(DIM_BEFORE_S, pw.after * 0.5f);
     if (pw.idle > pw.after) {
         s.dark = true, pw.dozed = true, pw.dim = false, pw.base_ok = false; /* baseline waits until the IMU has settled */
+        press_reset();
     }
 }
 
@@ -663,7 +690,7 @@ static void update(float dt)
     hud_sync(mood, s.pet.food);
     if (mood != s.shown) {
         /* his own mood swings get a comment now and then, not every time */
-        if (s.react_mood < 0 && s.t - s.last_voice > 15 && lv_rand(0, 100) < 35) say(mood_voice(mood));
+        if (s.react_mood < 0 && s.t - s.last_voice > 15 && lv_rand(0, 100) < 35) say_mood(mood_voice(mood), "mood-idle");
         s.shown = mood;
         s.next_look = 0;
         s.squash.v -= 3.0f; /* anticipation: squash first, the spring overshoots into a stretch */
@@ -683,8 +710,8 @@ static void update(float dt)
             s.intro = -1;
             react(PIP_CHEEKY, 3.0f, "awake");
         }
-        if (t >= 0.8f && t - dt < 0.8f) say(VOICE_YAWN);
-        if (t >= 3.0f && t - dt < 3.0f) s.squash.v -= 4, say(VOICE_DIZZY);
+        if (t >= 0.8f && t - dt < 0.8f) say_mood(VOICE_YAWN, "boot");
+        if (t >= 3.0f && t - dt < 3.0f) s.squash.v -= 4, say_mood(VOICE_DIZZY, "boot");
         if (s.intro >= 0) m = &wake;
     }
     bool awake = m->closed < 1 && s.intro < 0;
@@ -1029,14 +1056,51 @@ static void tick_cb(lv_timer_t *t)
     frame_took((float)lv_tick_elaps(s.last_tick));
 }
 
+static bool press_down;  /* a down was seen while the screen was already awake */
+static bool wake_press;  /* this press only woke the dark screen */
+
+static void press_reset(void)
+{
+    press_down = false;
+    wake_press = false;
+    s.touching = false;
+    s.petting = false;
+    s.ptt_on = false;
+    s.press_tick = lv_tick_get();
+}
+
 /* tap = poke, press and stroke = pet, press and hold = Pip looks at the finger */
 static void touch_cb(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
-    if (code == LV_EVENT_PRESSED || code == LV_EVENT_PRESSING) {
+    if (code == LV_EVENT_PRESSED) {
+        bool dark = !pip_display_on();
         lv_point_t p;
         lv_indev_get_point(lv_indev_active(), &p);
-        float d = code == LV_EVENT_PRESSED ? 0 : hypotf(p.x - s.fx, p.y - s.fy);
+        s.fx = p.x, s.fy = p.y;
+        s.sx = s.fx, s.sy = s.fy;
+        s.press_tick = lv_tick_get(); /* held time starts only from this down */
+        s.touching = true;
+        s.petting = false;
+        s.ptt_on = false;
+        s.path = s.pet_total = 0;
+        press_down = !dark;
+        wake_press = dark;
+        pip_seen();
+        if (voice_find_active()) voice_find_stop_why("touch");
+        if (dark) {
+            ptt_btn("touch", "down", 0, "ignored(wake)");
+            return; /* the touch that wakes the screen does nothing else */
+        }
+        ptt_prelude();
+        ptt_btn("touch", "down", 0, "prelude");
+        return;
+    }
+    if (code == LV_EVENT_PRESSING) {
+        if (!press_down || wake_press) return; /* no down in this awake press: a stale hold does not count */
+        lv_point_t p;
+        lv_indev_get_point(lv_indev_active(), &p);
+        float d = hypotf(p.x - s.fx, p.y - s.fy);
         s.fx = p.x;
         s.fy = p.y;
         s.path += d;
@@ -1049,25 +1113,28 @@ static void touch_cb(lv_event_t *e)
             ptt_btn("touch", "hold", (int)lv_tick_elaps(s.press_tick),
                     strcmp(ptt_state(), "listen") == 0 ? "start" : "ignored(screen)");
         }
+        return;
     }
-    if (code == LV_EVENT_PRESSED) {
-        pip_seen(); /* a dark screen wakes, and this same press may still become push-to-talk */
-        if (voice_find_active()) voice_find_stop();
-        ptt_prelude();
-        ptt_btn("touch", "down", 0, "prelude");
-        s.sx = s.fx, s.sy = s.fy;
-        s.press_tick = lv_tick_get();
-        s.touching = true;
-        s.petting = false;
-        s.ptt_on = false;
-        s.path = s.pet_total = 0;
-    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+    if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        uint32_t ms = press_down ? lv_tick_elaps(s.press_tick) : 0;
+        bool held = s.ptt_on && press_down && ms >= 280;
+        bool woke = wake_press || !press_down;
         s.touching = false;
         s.next_look = frand(0.4f, 1.0f);
         float dx = s.fx - s.sx, dy = s.fy - s.sy;
-        uint32_t ms = lv_tick_elaps(s.press_tick);
-        bool held = s.ptt_on;
+        if (s.ptt_on && !held) {
+            s.ptt_on = false;
+            ptt_cancel("short");
+            ptt_btn("touch", "up", (int)ms, "cancel(short)");
+            press_down = false, wake_press = false;
+            return;
+        }
         if (held) s.ptt_on = false, ptt_hold(false);
+        press_down = false, wake_press = false;
+        if (woke) {
+            ptt_btn("touch", "up", (int)ms, "ignored(wake)");
+            return;
+        }
         /* a quick one-way flick is a swipe to the apps; slow back-and-forth strokes stay petting */
         bool swipe = ms < 450 && fabsf(dx) > 110 && fabsf(dy) < fabsf(dx) * 0.6f && s.path < fabsf(dx) * 1.4f;
         if (held) ptt_btn("touch", "up", (int)ms, "start");

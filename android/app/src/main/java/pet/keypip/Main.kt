@@ -63,6 +63,8 @@ class PipApp : Application() {
     @Volatile var uiVisible = false
     override fun onCreate() {
         super.onCreate()
+        CrashReport.install(this)
+        if (CrashReport.ttsProcess()) return
         hub = PipHub(this)
         talk = TalkSession(this, hub)
         val prefs = getSharedPreferences("pip", MODE_PRIVATE)

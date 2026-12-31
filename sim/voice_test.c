@@ -52,6 +52,16 @@ int main(int argc, char **argv)
     bool any = false;
     for (int i = 0; i < 20; i++) any |= voice_render(quiet, 1600);
     CHECK(!any, "mute is silent");
+    voice_set_volume(0.8f);
+    voice_find_start();
+    voice_say_why(VOICE_OH, "mood"); /* the shocked face must not steal the search melody */
+    int alarms = 0;
+    for (int i = 0; i < 80 && voice_find_active(); i++) {
+        voice_render(quiet, 1600);
+        if (voice_busy()) alarms++;
+    }
+    CHECK(!voice_find_active(), "find ends");
+    CHECK(alarms > 10, "find melody was interrupted");
 
     if (argc > 1) { /* 16-bit mono WAV */
         FILE *f = fopen(argv[1], "wb");

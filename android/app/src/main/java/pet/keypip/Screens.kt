@@ -88,7 +88,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
@@ -743,7 +746,19 @@ fun AboutScreen(s: PipState, phase: Phase = Phase.Connected, weather: WeatherNow
         else -> "${s.up / 3600} ч ${s.up % 3600 / 60} мин"
     }
     val heap = if (s.heap <= 0) "нет данных" else if (s.heap >= 1024) "${s.heap / 1024} КБ" else "${s.heap} байт"
+    val ctx = LocalContext.current
+    val crash = remember { CrashReport.text(ctx) }
     Screen("О Пипе") {
+        if (crash.isNotBlank()) {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Card).padding(12.dp)) {
+                Text("Приложение упало", color = Ink)
+                Text(crash.lineSequence().take(6).joinToString("\n"), color = Dim, style = MaterialTheme.typography.bodySmall, maxLines = 6, overflow = TextOverflow.Ellipsis)
+                Text("Копировать", color = Acc, modifier = Modifier.clickable {
+                    val clip = ctx.getSystemService(ClipboardManager::class.java)
+                    clip.setPrimaryClip(ClipData.newPlainText("pip-crash", crash))
+                }.padding(top = 8.dp, bottom = 4.dp))
+            }
+        }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Tile("Заряд", if (s.bat < 0) "—" else "${s.bat} %", if (s.chg) "идёт зарядка" else "от батареи", Modifier.weight(1f))
             Tile("Настроение", moodRu(s.mood), "сейчас на Пипе", Modifier.weight(1f))

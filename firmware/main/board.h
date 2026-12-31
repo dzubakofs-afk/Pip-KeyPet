@@ -32,4 +32,5 @@ bool board_dark(void);   /* the glass is off: the debug task may sleep unless a 
 bool board_usb(void);    /* VBUS on the charger: a cable is in, serial or just power */
 void board_nudge(void);  /* screen, USB or a debug command: wake the sleeping board tasks */
 void board_find_flash(void); /* pulse the glass while Pip is being searched for; does not wait for the panel */
+void board_find_flash_stop(void); /* touch or the end of the search: restore the saved brightness */
 void debug_nudge(void);

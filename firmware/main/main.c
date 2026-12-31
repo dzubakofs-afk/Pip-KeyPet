@@ -117,14 +117,17 @@ static void os_load(void)
 /* The owner's settings and profile (the badge, the QR links), kept in NVS: what the panel changes */
 static int bright = 80; /* the panel's full brightness, % */
 static volatile bool bright_changed; /* the panel task applies it */
-static volatile int find_flash; /* panel task pulses the glass; find itself never waits here */
+static volatile int64_t find_flash_until; /* panel task pulses until this time; 0 = not flashing */
+static volatile bool find_flash_stop;
 int settings_brightness(void) { return bright; }
 void settings_bright(int pct) { bright = pct < 10 ? 10 : pct > 100 ? 100 : pct, bright_changed = true; }
-void board_find_flash(void) { find_flash = 40; board_nudge(); }
+void board_find_flash(void) { find_flash_until = esp_timer_get_time() + 3000000; find_flash_stop = false; board_nudge(); }
+void board_find_flash_stop(void) { find_flash_stop = true; board_nudge(); }
 void voice_note(int sound, const char *why)
 {
     ESP_LOGI("snd", "play id=%s why=%s", voice_name(sound), why && why[0] ? why : "ui");
 }
+void voice_find_log(const char *line) { ESP_LOGI("p1", "%s", line); }
 
 void settings_save(void);
 void settings_save_later(void);
@@ -853,10 +856,23 @@ static lv_display_t *disp_flushing;
 void ui_lock(void) { xSemaphoreTakeRecursive(ui_mutex, portMAX_DELAY); }
 void ui_unlock(void) { xSemaphoreGiveRecursive(ui_mutex); }
 
-static void brightness(int percent) /* the CO5300's 0x51, as the BSP sends it */
+static int bri_logged = -1, bri_skipped;
+static int64_t bri_log_at;
+static void brightness(int percent, const char *why) /* the CO5300's 0x51, as the BSP sends it */
 {
+    if (percent < 0) percent = 0;
+    if (percent > 100) percent = 100;
+    /* AMOLED shimmer is worst near the bottom of the range: keep a lit panel at 8% or more. */
+    if (percent > 0 && percent < 8) percent = 8;
     uint8_t v = (uint8_t)(percent * 255 / 100);
     esp_lcd_panel_io_tx_param(lcd_io, 0x02 << 24 | 0x51 << 8, &v, 1);
+    int64_t now = esp_timer_get_time();
+    if (percent != bri_logged && (now - bri_log_at > 200000 || bri_logged < 0)) {
+        ESP_LOGI(TAG, "bri set v=%d why=%s", percent, why ? why : "?");
+        bri_logged = percent;
+        bri_log_at = now;
+        bri_skipped = 0;
+    } else if (percent != bri_logged) bri_skipped++;
 }
 
 static void IRAM_ATTR te_isr(void *arg)
@@ -934,7 +950,7 @@ static void panel_sleep(bool sleep)
     int64_t t0 = esp_timer_get_time();
     esp_err_t rc = ESP_OK;
     if (sleep) {
-        brightness(0);
+        brightness(0, "off");
         rc = esp_lcd_panel_disp_on_off(lcd_panel, false);
         if (rc == ESP_OK) rc = panel_cmd(0x10); /* SLPIN, not DSTBON */
         if (rc == ESP_OK) vTaskDelay(pdMS_TO_TICKS(120));
@@ -959,22 +975,29 @@ static void panel_task(void *arg)
         TickType_t wait = panel_lit ? pdMS_TO_TICKS(50) : pdMS_TO_TICKS(500);
         bool req = xSemaphoreTake(stream_req, wait) == pdTRUE;
         if (panel_want != panel_lit || bright_changed) { /* on or off: from here, so nothing else talks to the panel meanwhile */
+            bool app = bright_changed;
             bright_changed = false;
             int was = panel_lit;
             panel_lit = panel_want;
             if (!panel_lit) panel_sleep(true);
             else {
                 if (!was) panel_sleep(false);
-                brightness(bright * panel_lit / 100);
+                if (!find_flash_until) brightness(bright * panel_lit / 100, !was ? "wake" : app ? "app" : "dim");
             }
             ESP_LOGI(TAG, "screen %s", !panel_lit ? "off" : panel_lit < 100 ? "dimmed" : "on");
             board_nudge();
         }
-        if (find_flash > 0 && panel_lit) {
-            int pulse = (find_flash & 1) ? 100 : 20;
-            brightness(pulse);
-            find_flash--;
-            if (!find_flash) brightness(bright * panel_lit / 100);
+        if (find_flash_until) {
+            int64_t now = esp_timer_get_time();
+            if (find_flash_stop || now >= find_flash_until || !panel_lit) {
+                find_flash_until = 0;
+                find_flash_stop = false;
+                if (panel_lit) brightness(bright * panel_lit / 100, "find");
+            } else {
+                /* about 3 s, four pulses a second: 100 and 45, never down to a flickering low level */
+                int pulse = ((now / 250000) & 1) ? 100 : 45;
+                brightness(pulse, "find");
+            }
         }
         if (!req) continue;
         int64_t t0 = esp_timer_get_time();
@@ -1058,7 +1081,7 @@ static void lvgl_task(void *arg)
                 ptt_prelude();
                 ptt_btn("button", "down", 0, "prelude");
             }
-            if (pwr_down && !pwr_talk && now - pwr_down_at >= 280000) {
+            if (pwr_down && !pwr_talk && !pwr_woke && now - pwr_down_at >= 280000) {
                 pwr_talk = true;
                 ptt_hold(true);
                 ptt_btn("button", "hold", (int)((now - pwr_down_at) / 1000),
@@ -1066,7 +1089,10 @@ static void lvgl_task(void *arg)
             }
             if (edges & 0x01) {
                 int held = (int)((now - pwr_down_at) / 1000);
-                if (pwr_talk) {
+                if (pwr_talk && held < 280) {
+                    ptt_cancel("short");
+                    ptt_btn("button", "up", held, "cancel(short)");
+                } else if (pwr_talk) {
                     ptt_hold(false);
                     ptt_btn("button", "up", held, "start");
                 } else if (pwr_down && pwr_woke) {
@@ -1244,7 +1270,7 @@ void app_main(void)
     if (xTaskCreatePinnedToCoreWithCaps(face_master_task, "face bg", 6144, NULL, 4, &face_master, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) ESP_LOGE(TAG, "task FAILED: face bg");
     face_start = face_start_bg;
     lv_display_t *disp = display_start();
-    brightness(bright);
+    brightness(bright, "wake");
     pm_keep_pins(); /* after the drivers set them up */
     i2c_scan(bsp_i2c_get_handle());
 

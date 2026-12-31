@@ -48,8 +48,27 @@ object PiperVoices {
 
     fun ready(ctx: Context, voice: PipVoice): Boolean {
         val dir = dir(ctx, voice)
-        val onnx = dir.listFiles()?.firstOrNull { it.name.endsWith(".onnx") }
-        return onnx != null && File(dir, "tokens.txt").isFile && espeak(ctx).isDirectory
+        val onnx = dir.listFiles()?.firstOrNull { it.name.endsWith(".onnx") && it.length() > 1_000_000 }
+        val tokens = File(dir, "tokens.txt")
+        if (tokens.isFile) PiperTokens.repair(tokens)
+        return onnx != null && tokens.isFile && espeak(ctx).isDirectory
+    }
+}
+
+/** sherpa-onnx принимает в tokens.txt только односимвольные фонемы. Составные ключи Piper (`aɪ`) роняют процесс через exit. */
+object PiperTokens {
+    fun keep(key: String): Boolean = key != "\n" && key.codePointCount(0, key.length) == 1
+
+    fun repair(file: File) {
+        val lines = file.readLines()
+        val kept = lines.filter { line ->
+            val cut = line.lastIndexOf(' ')
+            if (cut <= 0) return@filter false
+            val key = line.substring(0, cut)
+            val id = line.substring(cut + 1)
+            keep(key) && id.toIntOrNull() != null
+        }
+        if (kept.size != lines.size) file.writeText(kept.joinToString("\n", postfix = "\n"))
     }
 }
 
@@ -68,7 +87,7 @@ class PiperEngine(private val app: Context) {
     }
 
     fun release() {
-        try { tts?.release() } catch (_: Exception) {}
+        try { tts?.release() } catch (_: Throwable) {}
         tts = null
         loaded = ""
     }
@@ -78,7 +97,8 @@ class PiperEngine(private val app: Context) {
         release()
         if (!PiperVoices.ready(app, voice)) throw TalkFail("Голос ещё не скачан")
         val dir = PiperVoices.dir(app, voice)
-        val onnx = dir.listFiles()!!.first { it.name.endsWith(".onnx") }
+        PiperTokens.repair(File(dir, "tokens.txt"))
+        val onnx = dir.listFiles()!!.first { it.name.endsWith(".onnx") && it.length() > 1_000_000 }
         val vits = OfflineTtsVitsModelConfig(
             model = onnx.absolutePath,
             lexicon = "",
@@ -201,7 +221,7 @@ class PiperEngine(private val app: Context) {
                 val keys = map.keys()
                 while (keys.hasNext()) {
                     val key = keys.next()
-                    if (key == "\n") continue
+                    if (!PiperTokens.keep(key)) continue
                     val id = map.get(key).let { if (it is org.json.JSONArray) it.getInt(0) else (it as Number).toInt() }
                     out.write("$key $id\n")
                 }

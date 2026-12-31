@@ -79,6 +79,7 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
     private var tts: TextToSpeech? = null
     @Volatile private var gen = 0
     @Volatile private var working = false
+    @Volatile private var stage = "idle"
 
     init {
         val saved = PipStore.history(app)
@@ -149,13 +150,15 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
             status = "Распознаю"
             val samples = pcm.toShortArray()
             val mine = gen
+            stage = "stt"
             thread { finish(samples, mine) }
             thread {
-                Thread.sleep(12000)
+                Thread.sleep(10000)
                 if (mine == gen && working) {
-                    hub.note("разговор: таймаут")
+                    val why = "таймаут на шаге $stage"
+                    hub.note("talk fail stage=$stage why=timeout")
                     gen++
-                    miss(gen, "таймаут")
+                    fail(why)
                 }
             }
         }
@@ -181,13 +184,15 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
                 miss(mine, "короткая запись")
                 return
             }
+            stage = "stt"
             val said = recognize(samples)
             if (mine != gen) return
             if (said.isBlank()) {
-                hub.note("разговор: пустое распознавание")
-                miss(mine, "пустое распознавание")
+                hub.note("talk fail stage=stt why=empty")
+                miss(mine, "распознавание: пусто")
                 return
             }
+            hub.note("talk stage=stt ok")
             bubbles.add(Bubble(true, said))
             status = "Думаю"
             val key = Secret.load(app)
@@ -197,7 +202,9 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
             PipSay.limit = if (cfg.story && said.contains("сказк")) 900 else cfg.replyMax
             if (brain is GigaChatBrain) brain.scene = scene() + "\n" + PipMemory.prompt(if (memoryOn) PipStore.facts(app) else emptyList(), memoryOn) + "\n" + PipMind.prompt(cfg) + summaryHint(cfg)
             val morning = takeMorning(cfg)
+            stage = "giga"
             val reply = if (morning != null) morningReply(brain, key, morning) else brain.answer(history, said)
+            hub.note("talk stage=giga ok")
             if (mine != gen) return
             val shown = PipSay.shown(reply.text).ifBlank { "Я слушаю." }
             val spoken = reply.speak.ifBlank { shown }
@@ -213,16 +220,18 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
             while (bubbles.size > PipMemory.HISTORY) bubbles.removeAt(0)
             status = "Пип говорит"
             if (mine != gen) return
+            stage = "tts"
             speakStream(spoken, mine)
+            hub.note("talk stage=tts ok")
             if (mine != gen) return
             hub.send(Protocol.op("say", mapOf("mood" to reply.mood, "gest" to reply.gesture)))
             if (morning == null) applyAction(reply.action, said, cfg)
             status = "Нажмите и держите, чтобы говорить"
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
             if (mine != gen) return
-            val why = talkWhy(e)
-            hub.note("разговор: $why")
-            fail(why)
+            val why = t.message ?: t.javaClass.simpleName
+            hub.note("talk fail stage=$stage why=$why")
+            fail("$stage: $why")
         } finally {
             if (mine == gen) working = false
         }
@@ -265,8 +274,8 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
                 speakStream("Привет! Я Пип, я живу на твоих ключах. Возьмёшь меня гулять?", gen)
                 hub.send(Protocol.op("say", mapOf("mood" to "happy", "gest" to "yes")))
                 status = "Нажмите и держите, чтобы говорить"
-            } catch (e: Exception) {
-                fail(talkWhy(e))
+            } catch (t: Throwable) {
+                fail(t.message ?: t.javaClass.simpleName)
             }
         }
     }
@@ -484,7 +493,7 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
         }
     }
 
-    private val piper = PiperEngine(app)
+    private val piper = TtsClient(app)
 
     private fun speakStream(text: String, mine: Int) {
         val prefs = app.getSharedPreferences("pip", Context.MODE_PRIVATE)
@@ -511,17 +520,23 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
             }
         }
         try {
-            if (!PiperVoices.ready(app, voice)) throw TalkFail("голос ${voice.title} ещё не скачан")
+            if (!PiperVoices.ready(app, voice)) throw TalkFail("модель не скачана")
             val rate = prefs.getFloat("pip_rate", 1.07f)
             for (part in parts) {
                 if (mine != gen) return
                 val t0 = System.currentTimeMillis()
                 val pcm = piper.synth(PipSay.piper(part), voice, rate)
-                hub.note("tts piper ms=${System.currentTimeMillis() - t0} chars=${part.length}")
+                hub.note("tts piper ms=${System.currentTimeMillis() - t0} chars=${part.length} voice=${voice.id}")
                 send(pcm)
             }
-        } catch (e: Exception) {
-            hub.note("голос: ${talkWhy(e)}, запасной голос Android")
+            VoiceStatus.line = "Играет: ${voice.title}"
+            VoiceStatus.error = ""
+        } catch (t: Throwable) {
+            val why = if (t is TalkFail) t.message ?: "ошибка голоса" else (t.message ?: t.javaClass.simpleName)
+            VoiceStatus.error = why
+            VoiceStatus.line = if (why.contains("не скачана")) "Играет: запасной голос Android — модель не скачана"
+            else "Играет: запасной голос Android — $why"
+            hub.note("голос: $why, запасной голос Android")
             send(speakAndroid(PipSay.shown(text)))
         }
         if (mine == gen && started) hub.sendAudio(audioPacket(2, seq, 2, ByteArray(0)))
@@ -647,7 +662,7 @@ fun TalkScreen(hub: PipHub) {
         if (tick >= 0) Text(session.status, color = Acc, style = MaterialTheme.typography.titleMedium)
         if (session.modelNote.isNotBlank()) Text(session.modelNote, color = Dim, modifier = Modifier.padding(top = 6.dp))
         if (session.modelProgress >= 0f) LinearProgressIndicator(progress = { session.modelProgress }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
-        if (session.error.isNotBlank()) Text(session.error, color = Acc, modifier = Modifier.padding(top = 6.dp))
+        if (session.error.isNotBlank()) Text("Причина: ${session.error}", color = Acc, modifier = Modifier.padding(top = 6.dp))
         Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             session.bubbles.forEach { b ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = if (b.mine) Arrangement.End else Arrangement.Start) {
