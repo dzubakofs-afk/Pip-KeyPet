@@ -902,7 +902,7 @@ static void gb_hello(void)
     bool ch = false;
     int pct = shell_battery_level(&ch);
     char line[72];
-    gb_send("{\"t\":\"ver\",\"fw\":\"1.7.0\",\"hw\":\"Pip\"}\r\n");
+    gb_send("{\"t\":\"ver\",\"fw\":\"1.7.1\",\"hw\":\"Pip\"}\r\n");
     snprintf(line, sizeof line, "{\"t\":\"status\",\"bat\":%d,\"chg\":%d}\r\n", pct < 0 ? 0 : pct, ch ? 1 : 0);
     gb_send(line);
 }
@@ -1004,11 +1004,39 @@ static int aud_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
     return 0;
 }
 
-static void ble_fast_link(uint16_t conn)
+/* PHY only, and only after encryption. LE Set Data Length from the CONNECT callback
+   stalled the controller (HCI ocf 0x0022 timed out) and NimBLE reset the host. */
+static struct ble_npl_callout phy_call;
+static uint16_t phy_conn = BLE_HS_CONN_HANDLE_NONE;
+static bool phy_asked;
+
+static void phy_later(struct ble_npl_event *ev)
 {
-    int phy = ble_gap_set_prefered_le_phy(conn, BLE_GAP_LE_PHY_2M_MASK, BLE_GAP_LE_PHY_2M_MASK, 0);
-    int dle = ble_gap_set_data_len(conn, 251, 2120);
-    ESP_LOGI(TAG, "ble fast phy rc=%d dle rc=%d mtu %u", phy, dle, (unsigned)ble_att_mtu(conn));
+    (void)ev;
+    uint16_t c = phy_conn;
+    struct ble_gap_conn_desc d;
+    if (c == BLE_HS_CONN_HANDLE_NONE || ble_gap_conn_find(c, &d)) {
+        ESP_LOGW(TAG, "ble phy skipped: connection gone");
+        return;
+    }
+    int rc = ble_gap_set_prefered_le_phy(c, BLE_GAP_LE_PHY_2M_MASK, BLE_GAP_LE_PHY_2M_MASK, 0);
+    if (rc) ESP_LOGW(TAG, "ble phy rc=%d", rc);
+}
+
+static void phy_after_enc(uint16_t conn)
+{
+    if (phy_asked && phy_conn == conn) return;
+    phy_asked = true;
+    phy_conn = conn;
+    ble_npl_callout_reset(&phy_call, ble_npl_time_ms_to_ticks32(1800));
+}
+
+static void phy_forget(uint16_t conn)
+{
+    if (phy_conn != conn) return;
+    ble_npl_callout_stop(&phy_call);
+    phy_conn = BLE_HS_CONN_HANDLE_NONE;
+    phy_asked = false;
 }
 
 #define HOST_INPUT(id, handle) /* an input report of the computer's service, with its reference (id, input) */             \
@@ -1213,7 +1241,6 @@ static void phone_take(uint16_t conn)
     q_n = 0, fetching = false;
     ESP_LOGI(TAG, "connected");
     ble_gattc_exchange_mtu(b.conn, NULL, NULL);
-    ble_fast_link(b.conn);
     ble_gap_security_initiate(b.conn); /* bonded: just encrypts; new: the pairing dialog on the phone */
     advertise();                       /* the debug page may still come */
 }
@@ -1369,12 +1396,12 @@ static int gap_event(struct ble_gap_event *e, void *arg)
             advertise();
             break;
         }
-        ble_fast_link(e->connect.conn_handle);
         pending = e->connect.conn_handle; /* the phone, unless it turns out to be the debug page */
         ble_npl_callout_reset(&claim, ble_npl_time_ms_to_ticks32(4000));
         advertise();
         break;
     case BLE_GAP_EVENT_DISCONNECT:
+        phy_forget(e->disconnect.conn.conn_handle);
         if (e->disconnect.conn.conn_handle == gb_conn) {
             gb_conn = BLE_HS_CONN_HANDLE_NONE, gb_len = 0, gb_skip = 0, hello_pending = false;
             portENTER_CRITICAL(&nus_mux);
@@ -1430,11 +1457,23 @@ static int gap_event(struct ble_gap_event *e, void *arg)
         if (c == pending) phone_take(pending); /* the debug page never asks for encryption */
         if (c == pending2) pending2 = BLE_HS_CONN_HANDLE_NONE;
         ESP_LOGI(TAG, "encryption on");
+        ESP_LOGI(TAG, "ble enc ok");
+        phy_after_enc(c);
         if (pair.left_s > 0) pair_bonded(&pair);
         if (kind_of(c) > 0) decide(c, kind_of(c)); /* it said so when it connected */
         else who_is(c);                         /* a phone or a computer: it says so itself */
         break;
     }
+    case BLE_GAP_EVENT_MTU:
+        ESP_LOGI(TAG, "ble mtu=%u", (unsigned)e->mtu.value);
+        break;
+    case BLE_GAP_EVENT_PHY_UPDATE_COMPLETE:
+        if (e->phy_updated.status) ESP_LOGW(TAG, "ble phy status=%d", e->phy_updated.status);
+        else ESP_LOGI(TAG, "ble phy tx=%u rx=%u", e->phy_updated.tx_phy, e->phy_updated.rx_phy);
+        break;
+    case BLE_GAP_EVENT_DATA_LEN_CHG:
+        ESP_LOGI(TAG, "ble dle tx=%u", (unsigned)e->data_len_chg.max_tx_octets);
+        break;
     case BLE_GAP_EVENT_REPEAT_PAIRING: { /* the phone forgot us: forget it too and pair again */
         struct ble_gap_conn_desc d;
         if (!ble_gap_conn_find(e->repeat_pairing.conn_handle, &d)) ble_store_util_delete_peer(&d.peer_id_addr), pair_phone_forgot(&pair);
@@ -1743,6 +1782,7 @@ void ble_start(void)
     ble_npl_callout_init(&radio_call, nimble_port_get_dflt_eventq(), radio_apply, NULL);
     ble_npl_callout_init(&act_call, nimble_port_get_dflt_eventq(), act_apply, NULL);
     ble_npl_callout_init(&pair_call, nimble_port_get_dflt_eventq(), pair_watch, NULL);
+    ble_npl_callout_init(&phy_call, nimble_port_get_dflt_eventq(), phy_later, NULL);
     if (!nus_slot) nus_slot = heap_caps_malloc(NUS_SLOTS * NUS_CAP, MALLOC_CAP_SPIRAM);
     if (!nus_slot) nus_slot = heap_caps_malloc(NUS_SLOTS * NUS_CAP, MALLOC_CAP_INTERNAL);
     if (!nus_slot) ESP_LOGE(TAG, "BLE init FAILED: UART queue");

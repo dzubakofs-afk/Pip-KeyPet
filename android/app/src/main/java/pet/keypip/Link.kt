@@ -68,6 +68,17 @@ class PipHub(private val app: Context) : PipLink {
     private var audRx: BluetoothGattCharacteristic? = null
 
     @SuppressLint("MissingPermission")
+    private fun askLink() {
+        val g = gatt ?: return
+        if (g.device.bondState != BluetoothDevice.BOND_BONDED) return
+        note("после шифрования прошу MTU и 2M PHY")
+        try { g.requestMtu(517) } catch (e: SecurityException) { note("mtu ${e.message}") }
+        if (Build.VERSION.SDK_INT >= 26) try {
+            g.setPreferredPhy(BluetoothDevice.PHY_LE_2M_MASK, BluetoothDevice.PHY_LE_2M_MASK, BluetoothDevice.PHY_OPTION_NO_PREFERRED)
+        } catch (e: Exception) { note("phy ${e.message}") }
+    }
+
+    @SuppressLint("MissingPermission")
     fun sendAudio(pkt: ByteArray) {
         val g = gatt ?: return
         val ch = audRx ?: return
@@ -133,6 +144,7 @@ class PipHub(private val app: Context) : PipLink {
             note("bond ${d?.address} -> $st")
             if (st == BluetoothDevice.BOND_BONDING) setPhase(Phase.Bonding)
             if (st == BluetoothDevice.BOND_BONDED) {
+                askLink()
                 try { gatt?.discoverServices() } catch (e: SecurityException) { note("discover ${e.message}") }
             }
         }
@@ -268,8 +280,11 @@ class PipHub(private val app: Context) : PipLink {
             }
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                 ready = false
-                g.requestMtu(517)
-                if (Build.VERSION.SDK_INT >= 26) try { g.setPreferredPhy(BluetoothDevice.PHY_LE_2M_MASK, BluetoothDevice.PHY_LE_2M_MASK, BluetoothDevice.PHY_OPTION_NO_PREFERRED) } catch (_: Exception) {}
+                /* MTU and PHY only after the link is encrypted. Right after connectGatt the controller is still pairing. */
+                if (g.device.bondState == BluetoothDevice.BOND_BONDED) {
+                    Handler(Looper.getMainLooper()).postDelayed({ if (g === gatt) askLink() }, 400)
+                }
+                try { g.discoverServices() } catch (e: SecurityException) { note("discover ${e.message}") }
             } else {
                 fail(if (status == 133) "соединение не вышло (133)" else "связь оборвалась, код $status")
             }
@@ -279,7 +294,6 @@ class PipHub(private val app: Context) : PipLink {
             if (g !== gatt) return
             note("mtu $mtu status=$status")
             this@PipHub.mtu = if (status == BluetoothGatt.GATT_SUCCESS && mtu > 23) mtu else 23
-            g.discoverServices()
         }
         @SuppressLint("MissingPermission")
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
