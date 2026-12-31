@@ -40,6 +40,8 @@
 #include "weather.h"
 #include "crash.h"
 #include "pmureg.h"
+#include "talk.h"
+#include "ptt.h"
 
 static const char *TAG = "keypet";
 
@@ -402,7 +404,7 @@ static bool pmu_init(i2c_master_bus_handle_t bus)
        already reset to 100b = 1500 mA. Rewriting it in 1.3.12 did not help and is reverted. */
     pmu_set(AXP_GAUGE_CTRL, (uint8_t)(g | 0x0A));
     pmu_set(AXP_ADC_CTRL, (uint8_t)(adc | 0x01)); /* bit 0: battery voltage ADC, already the reset default */
-    pmu_set(AXP_IRQ_EN2, (uint8_t)(irq | 0x08));  /* 0x41 bit 3: short-press IRQ. 0x27 does not touch this. */
+    pmu_set(AXP_IRQ_EN2, (uint8_t)(irq | 0x08 | 0x03)); /* short press, plus press and release edges for the 400 ms hold */
     pmu_set(AXP_IRQ_STATUS2, 0xFF); /* forget presses from before we started */
     /* REG 0x27 (datasheet §6.13.2.24): bits 3..2 are OFFLEVEL, how long PWRON must be held
        to cut the rails. 00 = 4 s, 01 = 6 s, 10 = 8 s, 11 = 10 s. The chip's own reset is 6 s;
@@ -489,6 +491,16 @@ static bool pmu_pwr_pressed(void)
     if (st < 0 || !(st & 0x08)) return false;
     pmu_set(AXP_IRQ_STATUS2, 0x08);
     return true;
+}
+
+/* Edges: bit 1 press, bit 0 release. Short press stays the menu; a hold of 400 ms starts talking. */
+static int pmu_pwr_edges(void)
+{
+    int st = pmu_get(AXP_IRQ_STATUS2);
+    if (st < 0) return 0;
+    int edges = st & 0x03;
+    if (edges) pmu_set(AXP_IRQ_STATUS2, (uint8_t)edges);
+    return edges;
 }
 
 /* 50 Hz: accelerometer and the BOOT key into the UI, plus a status line every 5 s */
@@ -723,7 +735,7 @@ static void mic_task(void *arg)
     for (;;) {
         ui_lock();
         /* dark: the mic stays shut even if breath/bang features are on, so I2S cannot hold off light sleep */
-        bool want = panel_want && (pip_mic_wanted() || !strcmp(shell_where(), "noise"));
+        bool want = talk_mic_wanted() || (panel_want && (pip_mic_wanted() || !strcmp(shell_where(), "noise")));
         ui_unlock();
         if (want != open) {
             if (want) open = esp_codec_dev_open(mic, &fs) == ESP_CODEC_DEV_OK, esp_codec_dev_set_in_gain(mic, MIC_GAIN_DB);
@@ -736,7 +748,10 @@ static void mic_task(void *arg)
             else vTaskDelay(pdMS_TO_TICKS(100));
             continue;
         }
-        if (esp_codec_dev_read(mic, buf, sizeof buf) == ESP_CODEC_DEV_OK) mic_feed(buf, AUDIO_RATE / 50, AUDIO_RATE);
+        if (esp_codec_dev_read(mic, buf, sizeof buf) == ESP_CODEC_DEV_OK) {
+            mic_feed(buf, AUDIO_RATE / 50, AUDIO_RATE);
+            if (talk_mic_wanted()) talk_mic(buf, AUDIO_RATE / 50);
+        }
         else vTaskDelay(pdMS_TO_TICKS(20));
     }
 }
@@ -756,6 +771,12 @@ static void audio_task(void *arg)
     bool open = true;
     audio_th = xTaskGetCurrentTaskHandle();
     for (;;) {
+        if (talk_playing()) {
+            if (!open) open = true, esp_codec_dev_open(spk, &fs), esp_codec_dev_set_out_vol(spk, 70);
+            if (!talk_pull(buf, 256)) continue;
+            esp_codec_dev_write(spk, buf, sizeof buf);
+            continue;
+        }
         if (!voice_busy()) {
             /* an open I2S keeps the chip awake: shut it while dark and silent (and the mic, sharing it, is shut) */
             if (open && !panel_want && !mic_on()) esp_codec_dev_close(spk), open = false;
@@ -973,17 +994,40 @@ static void lvgl_task(void *arg)
            Bottom: GPIO 0. */
         {
             static int boot_was = 1;
-            static int64_t pmu_at;
+            static int64_t pmu_at, pwr_down_at;
+            static bool pwr_down, pwr_talk;
             int boot = gpio_get_level(BOOT_GPIO);
             int64_t now = esp_timer_get_time();
-            int pwr = 0;
-            if (now - pmu_at > 20000) pmu_at = now, pwr = pmu_pwr_pressed();
+            int pwr = 0, edges = 0;
+            if (now - pmu_at > 20000) {
+                int shortp;
+                pmu_at = now;
+                edges = pmu_pwr_edges();
+                shortp = pmu_pwr_pressed();
+                if (!edges && shortp && !pwr_down) pwr = 1; /* no edge this poll: keep the old short-press path */
+            }
+            if (edges & 0x02) pwr_down = true, pwr_talk = false, pwr_down_at = now;
+            if (pwr_down && !pwr_talk && now - pwr_down_at >= 400000) {
+                pwr_talk = true;
+                ui_lock();
+                ptt_hold(true);
+                ui_unlock();
+            }
+            if (edges & 0x01) {
+                if (pwr_talk) {
+                    ui_lock();
+                    ptt_hold(false);
+                    ui_unlock();
+                } else if (pwr_down) pwr = 1; /* released before 400 ms: the usual short press */
+                pwr_down = false, pwr_talk = false;
+            }
             ui_lock();
             settings_ui_apply();
             if (boot_was && !boot) shell_button(PIP_BTN_BOOT);
             if (!boot_was && boot) shell_button_up(PIP_BTN_BOOT);
-            if (pwr) shell_button(PIP_BTN_PWR);
+            if (pwr && !pwr_talk) shell_button(PIP_BTN_PWR);
             boot_was = boot;
+            talk_tick();
         }
         uint32_t wait = lv_timer_handler();
         ui_unlock();
@@ -1183,6 +1227,7 @@ void app_main(void)
     }
 
     voice_init(AUDIO_RATE);
+    talk_start();
     if (xTaskCreate(sensors_task, "sensors", 6144, NULL, 5, NULL) != pdPASS) ESP_LOGE(TAG, "task FAILED: sensors");
     if (xTaskCreateWithCaps(audio_task, "audio", 4096, NULL, 6, &audio_th, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) ESP_LOGE(TAG, "task FAILED: audio");
     debug_start();

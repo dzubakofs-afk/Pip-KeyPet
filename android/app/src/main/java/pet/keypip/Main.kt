@@ -76,6 +76,7 @@ class MainActivity : ComponentActivity() {
             if (Build.VERSION.SDK_INT >= 31) { add(Manifest.permission.BLUETOOTH_SCAN); add(Manifest.permission.BLUETOOTH_CONNECT) }
             else { add(Manifest.permission.ACCESS_COARSE_LOCATION); add(Manifest.permission.ACCESS_FINE_LOCATION) }
             if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+            add(Manifest.permission.RECORD_AUDIO)
         }.filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
         if (need.isNotEmpty()) ask.launch(need.toTypedArray()) else {
             hub.start()
@@ -159,6 +160,10 @@ internal fun Root(hub: PipHub, activity: ComponentActivity) {
             composable("games") {
                 if (tick < 0) return@composable
                 GamesScreen(hub.state, { hub.send(Protocol.op("open", mapOf("id" to it))) }) { hub.send(Protocol.op("open", mapOf("id" to "maze"))) }
+            }
+            composable("talk") {
+                if (tick < 0) return@composable
+                TalkScreen(hub)
             }
             composable("settings") {
                 if (tick < 0) return@composable

@@ -43,6 +43,9 @@ private val NUS = UUID.fromString("6e400001-b5a3-f393-e0a9-e50e24dcca9e")
 private val RX = UUID.fromString("6e400002-b5a3-f393-e0a9-e50e24dcca9e")
 private val TX = UUID.fromString("6e400003-b5a3-f393-e0a9-e50e24dcca9e")
 private val CCC = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+private val AUD = UUID.fromString("50495054-414c-4b31-0000-000000000001")
+private val AUD_TX = UUID.fromString("50495054-414c-4b31-0000-000000000002")
+private val AUD_RX = UUID.fromString("50495054-414c-4b31-0000-000000000003")
 
 fun isPipName(name: String?): Boolean {
     if (name.isNullOrBlank()) return false
@@ -60,6 +63,19 @@ class PipHub(private val app: Context) : PipLink {
     var weatherNote: String = "Погоду ещё не запрашивали"
         private set
     fun rememberWeather(now: WeatherNow) { weather = now; heard(state) }
+    var onAudio: ((ByteArray) -> Unit)? = null
+    var onTalkLine: ((String) -> Unit)? = null
+    private var audRx: BluetoothGattCharacteristic? = null
+
+    @SuppressLint("MissingPermission")
+    fun sendAudio(pkt: ByteArray) {
+        val g = gatt ?: return
+        val ch = audRx ?: return
+        ch.writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+        ch.value = pkt
+        try { g.writeCharacteristic(ch) } catch (e: SecurityException) { note("audio ${e.message}") }
+    }
+
     fun pushWeather(city: String) {
         Thread {
             try {
@@ -252,7 +268,8 @@ class PipHub(private val app: Context) : PipLink {
             }
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                 ready = false
-                g.requestMtu(247)
+                g.requestMtu(517)
+                if (Build.VERSION.SDK_INT >= 26) try { g.setPreferredPhy(BluetoothDevice.PHY_LE_2M_MASK, BluetoothDevice.PHY_LE_2M_MASK, BluetoothDevice.PHY_OPTION_NO_PREFERRED) } catch (_: Exception) {}
             } else {
                 fail(if (status == 133) "соединение не вышло (133)" else "связь оборвалась, код $status")
             }
@@ -295,6 +312,16 @@ class PipHub(private val app: Context) : PipLink {
             }
             rx = svc.getCharacteristic(RX)
             val tx = svc.getCharacteristic(TX)
+            val audio = g.getService(AUD)
+            audRx = audio?.getCharacteristic(AUD_RX)
+            val audTx = audio?.getCharacteristic(AUD_TX)
+            if (audTx != null) {
+                g.setCharacteristicNotification(audTx, true)
+                audTx.getDescriptor(CCC)?.let { d ->
+                    d.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                    try { g.writeDescriptor(d) } catch (e: SecurityException) { note("audio cccd ${e.message}") }
+                }
+            }
             if (rx == null || tx == null) { fail("нет RX/TX"); return }
             g.setCharacteristicNotification(tx, true)
             val d = tx.getDescriptor(CCC)
@@ -318,11 +345,13 @@ class PipHub(private val app: Context) : PipLink {
             if (status != BluetoothGatt.GATT_SUCCESS) note("write $status")
             pump()
         }
-        override fun onCharacteristicChanged(g: BluetoothGatt, ch: BluetoothGattCharacteristic, value: ByteArray) { take(value) }
+        override fun onCharacteristicChanged(g: BluetoothGatt, ch: BluetoothGattCharacteristic, value: ByteArray) {
+            if (ch.uuid == AUD_TX) onAudio?.invoke(value) else take(value)
+        }
         @Deprecated("API 33")
         override fun onCharacteristicChanged(g: BluetoothGatt, ch: BluetoothGattCharacteristic) {
             @Suppress("DEPRECATION") val v = ch.value ?: return
-            take(v)
+            if (ch.uuid == AUD_TX) onAudio?.invoke(v) else take(v)
         }
     }
 
@@ -333,7 +362,7 @@ class PipHub(private val app: Context) : PipLink {
             if (nl < 0) break
             val line = buf.substring(0, nl).trim()
             buf.delete(0, nl + 1)
-            if (line.isNotEmpty()) ingest(line)
+            if (line.isNotEmpty()) { onTalkLine?.invoke(line); ingest(line) }
         }
     }
 

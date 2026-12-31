@@ -298,7 +298,8 @@ for name, note in (("snake_test", "snake grows, ignores a U-turn, dies on a wall
                    ("imu_test", "rest, taps and walking never shake; a real shake does"),
                    ("pair_test", "pairing window, full bonds, phone forgot, reconnect"),
                    ("adv_test", "advertising carries Pip, the UART UUID and the Pi marker, and fits in 31 bytes"),
-                   ("tetris_test", "tetris moves, kicks off a wall, clears a line, ends, keeps the record")):
+                   ("tetris_test", "tetris moves, kicks off a wall, clears a line, ends, keeps the record"),
+                   ("adpcm_test", "IMA ADPCM round-trips a 20 ms frame")):
     r = subprocess.run([os.path.join(os.path.dirname(sim), name)], capture_output=True, text=True)
     ok &= check(note + f" ({name})", r.returncode == 0, (r.stderr or r.stdout).strip())
 _, st = run("0.2:w1", 1.2)

@@ -9,6 +9,7 @@ void hud_sync(int mood, float food);
 #include "doodle.h"
 #include "pet.h"
 #include "voice.h"
+#include "ptt.h"
 #include "weather.h"
 #include <math.h>
 #include <string.h>
@@ -190,7 +191,7 @@ static struct {
     float spawn_t;
     float t, blink_t, next_blink, next_look, tgx, tgy, idle_roll, beat;
     float micro_x, micro_y, next_micro;
-    bool touching, petting;
+    bool touching, petting, ptt_on, talking;
     float fx, fy, path, frame_ms;
     uint32_t last_tick, press_tick, last_draw;
     bool eco;
@@ -264,6 +265,7 @@ static void react(int mood, float secs, const char *name)
 }
 
 void pip_react(int mood, float secs, const char *name) { react(mood, secs, name); }
+void pip_talking(bool on) { s.talking = on; }
 void pip_on_swipe(void (*cb)(int dir)) { s.on_swipe = cb; }
 
 void pip_set_mood(int mood)
@@ -761,6 +763,7 @@ static void update(float dt)
         if (i) k *= 1 + m->size_asym;
         e->w = sh->w * k * (1 + 0.12f * (1 - open)) * (1 - 0.5f * sq);
         e->h = sh->h * k * open * (1 + sq) * (i ? 1 - 0.95f * wink : 1);
+        if (s.talking) e->h *= 0.82f + 0.18f * (0.5f + 0.5f * sinf(s.t * 18.0f + (float)i));
         e->depth = sh->w * k * 0.5f; /* flatter discs foreshorten more when turned away */
         y0 += (sh->h * k - e->h) * 0.25f; /* closing settles toward the lower half */
         e->x = cx + x0 * cosf(hr) - y0 * sinf(hr) + jx + frand(-0.3f, 0.3f) * trem;
@@ -1039,6 +1042,11 @@ static void touch_cb(lv_event_t *e)
         s.path += d;
         if (d > 1.5f) s.pet_recent = 0.3f;
         if (lv_tick_elaps(s.press_tick) > 450 && s.path > 80) s.petting = true; /* quicker is a swipe */
+        /* a still hold on the face is push-to-talk; a stroke stays petting */
+        if (!s.ptt_on && !s.petting && s.path < 25 && lv_tick_elaps(s.press_tick) >= 400) {
+            s.ptt_on = true;
+            ptt_hold(true);
+        }
     }
     if (code == LV_EVENT_PRESSED) {
         pip_seen();
@@ -1046,15 +1054,19 @@ static void touch_cb(lv_event_t *e)
         s.press_tick = lv_tick_get();
         s.touching = true;
         s.petting = false;
+        s.ptt_on = false;
         s.path = s.pet_total = 0;
     } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
         s.touching = false;
         s.next_look = frand(0.4f, 1.0f);
         float dx = s.fx - s.sx, dy = s.fy - s.sy;
         uint32_t ms = lv_tick_elaps(s.press_tick);
+        bool held = s.ptt_on;
+        if (held) s.ptt_on = false, ptt_hold(false);
         /* a quick one-way flick is a swipe to the apps; slow back-and-forth strokes stay petting */
         bool swipe = ms < 450 && fabsf(dx) > 110 && fabsf(dy) < fabsf(dx) * 0.6f && s.path < fabsf(dx) * 1.4f;
-        if (code == LV_EVENT_RELEASED && swipe && s.on_swipe) s.on_swipe(dx < 0 ? -1 : 1);
+        if (held) { /* the hold was the microphone, not a poke */ }
+        else if (code == LV_EVENT_RELEASED && swipe && s.on_swipe) s.on_swipe(dx < 0 ? -1 : 1);
         else if (code == LV_EVENT_RELEASED && ms < TAP_MS && s.path < 25) poke();
     }
 }

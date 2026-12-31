@@ -18,7 +18,8 @@ typedef struct {
     int unix_s, tz;
     int temp_k, code, hum, hi_k, lo_k;
     int link;
-    char id[16], txt[24], loc[40], app[32], title[64], body[80], url[80];
+    char id[16], txt[24], loc[40], app[32], title[64], body[80], url[80], mood[16], gest[8];
+    int on;
 } pip_cmd_t;
 
 typedef struct {

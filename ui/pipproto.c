@@ -90,6 +90,9 @@ int pipproto_parse(const char *line, pip_cmd_t *c)
     if (take_str(json, "title", c->title, sizeof c->title)) c->fields |= PIPF_NOTIFY;
     if (take_str(json, "body", c->body, sizeof c->body)) c->fields |= PIPF_NOTIFY;
     if (take_str(json, "url", c->url, sizeof c->url)) c->fields |= PIPF_LINK;
+    take_int(json, "on", &c->on);
+    take_str(json, "mood", c->mood, sizeof c->mood);
+    take_str(json, "gest", c->gest, sizeof c->gest);
     return 1;
 }
 
@@ -105,7 +108,7 @@ void pip_dev_init(pip_dev_t *d)
     d->click = 1;
     d->privacy = 1;
     d->bat = -1;
-    snprintf(d->fw, sizeof d->fw, "1.6.13");
+    snprintf(d->fw, sizeof d->fw, "1.7.0");
     snprintf(d->mood, sizeof d->mood, "content");
     snprintf(d->crash, sizeof d->crash, "питание");
 }
@@ -137,6 +140,7 @@ int pip_dev_apply(pip_dev_t *d, const pip_cmd_t *c)
     if (!strcmp(c->op, "open")) { snprintf(d->opened, sizeof d->opened, "%s", c->id); return 1; }
     if (!strcmp(c->op, "weather")) { snprintf(d->loc, sizeof d->loc, "%s", c->loc); return 1; }
     if (!strcmp(c->op, "time") || !strcmp(c->op, "notify") || !strcmp(c->op, "link")) return 1;
+    if (!strcmp(c->op, "ptt") || !strcmp(c->op, "say") || !strcmp(c->op, "oops")) return 1;
     if (!strcmp(c->op, "reset")) {
         int snake = d->snake, mine = d->mine, bat = d->bat, chg = d->chg, heap = d->heap, maze = d->maze;
         char mood[24], fw[16], crash[64];
