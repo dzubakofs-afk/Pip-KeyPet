@@ -21,15 +21,37 @@ object PipSay {
                 say = found.second
             }
         }
-        say = clean(say)
+        val spoken = spoken(clean(say))
+        say = shown(spoken)
         if (say.isBlank()) say = "Я слушаю."
         val gesture = when (mood) {
             "happy", "content" -> "yes"
             "sad", "angry" -> "no"
             else -> ""
         }
-        return Reply(say, mood, gesture, PipMemory.parse(text))
+        return Reply(say, mood, gesture, PipMemory.parse(text), spoken.ifBlank { say })
     }
+
+    /** SaluteSpeech marks stress with an apostrophe after the vowel. A plus before the vowel is accepted and converted. */
+    fun spoken(text: String): String {
+        val marked = StringBuilder()
+        var i = 0
+        while (i < text.length) {
+            val c = text[i]
+            if (c == '+' && i + 1 < text.length && vowel(text[i + 1])) {
+                marked.append(text[i + 1]).append('\'')
+                i += 2
+                continue
+            }
+            marked.append(c)
+            i++
+        }
+        return marked.toString().replace(Regex("\\s+"), " ").trim().take(300)
+    }
+
+    fun shown(text: String): String = text.replace("+", "").replace("'", "").replace(Regex("\\s+"), " ").trim()
+
+    private fun vowel(c: Char): Boolean = c.lowercaseChar() in "аеёиоуыэюя"
 
     fun clean(text: String): String {
         val noEmoji = buildString {

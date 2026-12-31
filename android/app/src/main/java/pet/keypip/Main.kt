@@ -27,6 +27,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -57,14 +59,19 @@ import java.util.TimeZone
 
 class PipApp : Application() {
     lateinit var hub: PipHub
+    lateinit var talk: TalkSession
+    @Volatile var uiVisible = false
     override fun onCreate() {
         super.onCreate()
         hub = PipHub(this)
+        talk = TalkSession(this, hub)
         val prefs = getSharedPreferences("pip", MODE_PRIVATE)
         val saved = prefs.getString("giga", null)
         val migrated = GigaUrl.migrate(saved)
         if (saved != migrated) prefs.edit().putString("giga", migrated).apply()
     }
+
+    fun paired(): Boolean = !getSharedPreferences("pip", MODE_PRIVATE).getString("mac", null).isNullOrBlank()
 }
 
 class MainActivity : ComponentActivity() {
@@ -88,6 +95,16 @@ class MainActivity : ComponentActivity() {
         }
         setContent { PipTheme { Root(hub, this) } }
     }
+
+    override fun onResume() {
+        super.onResume()
+        (application as PipApp).uiVisible = true
+    }
+
+    override fun onPause() {
+        (application as PipApp).uiVisible = false
+        super.onPause()
+    }
 }
 
 private val tabs = pipTabs.map { it.id to it.label }
@@ -104,6 +121,7 @@ internal fun Root(hub: PipHub, activity: ComponentActivity) {
     }
     val prefs = activity.getSharedPreferences("pip", android.content.Context.MODE_PRIVATE)
     val celsius = prefs.getBoolean("c", true)
+    KeepAliveHint(activity)
     val back by nav.currentBackStackEntryAsState()
     val route = back?.destination?.route ?: "home"
     val root = tabs.any { it.first == route }
@@ -283,13 +301,17 @@ class PipService : Service() {
         val nm = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= 26) nm.createNotificationChannel(NotificationChannel(ch, "Пип", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).setData(Uri.parse("pip://home")), PendingIntent.FLAG_IMMUTABLE)
-        val n: Notification = NotificationCompat.Builder(this, ch).setContentTitle("Пип").setContentText("Держим связь").setSmallIcon(android.R.drawable.stat_sys_data_bluetooth).setContentIntent(open).build()
+        val n: Notification = NotificationCompat.Builder(this, ch).setContentTitle("Пип").setContentText("Пип на связи").setSmallIcon(android.R.drawable.stat_sys_data_bluetooth).setContentIntent(open).setOngoing(true).build()
         try {
             if (Build.VERSION.SDK_INT >= 29) startForeground(7, n, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
             else startForeground(7, n)
         } catch (_: Exception) { }
-        val hub = (application as PipApp).hub
+        val app = application as PipApp
+        val hub = app.hub
         try { hub.start() } catch (_: SecurityException) { }
+        app.talk.attach()
+        app.talk.watchIdle()
+        hub.note("talk service: started")
         if (!loop) {
             loop = true
             Thread {
@@ -309,9 +331,102 @@ class PipService : Service() {
     }
 }
 
+@Composable
+private fun KeepAliveHint(activity: ComponentActivity) {
+    val prefs = activity.getSharedPreferences("pip", android.content.Context.MODE_PRIVATE)
+    val testing = Build.FINGERPRINT.contains("robolectric")
+    var battery by remember { mutableStateOf(!testing && !prefs.getBoolean("asked_battery", false) && !ignoringBattery(activity)) }
+    var honor by remember { mutableStateOf(!testing && !prefs.getBoolean("asked_honor", false) && honorPhone()) }
+    if (battery) AlertDialog(
+        onDismissRequest = {
+            prefs.edit().putBoolean("asked_battery", true).apply()
+            battery = false
+        },
+        title = { Text("Чтобы Пип слышал всегда") },
+        text = { Text("Разговор идёт, даже когда экран выключен. Разрешите приложению работать без оптимизации батареи.") },
+        confirmButton = {
+            androidx.compose.material3.TextButton({
+                prefs.edit().putBoolean("asked_battery", true).apply()
+                battery = false
+                askIgnoreBattery(activity)
+            }) { Text("Разрешить") }
+        },
+        dismissButton = {
+            androidx.compose.material3.TextButton({
+                prefs.edit().putBoolean("asked_battery", true).apply()
+                battery = false
+            }) { Text("Позже") }
+        },
+    )
+    else if (honor) AlertDialog(
+        onDismissRequest = {
+            prefs.edit().putBoolean("asked_honor", true).apply()
+            honor = false
+        },
+        title = { Text("Автозапуск на HONOR") },
+        text = { Text("На MagicOS откройте автозапуск приложения Пип, иначе после перезагрузки разговор может не подняться.") },
+        confirmButton = {
+            androidx.compose.material3.TextButton({
+                prefs.edit().putBoolean("asked_honor", true).apply()
+                honor = false
+                openHonorLaunch(activity)
+            }) { Text("Открыть настройки") }
+        },
+        dismissButton = {
+            androidx.compose.material3.TextButton({
+                prefs.edit().putBoolean("asked_honor", true).apply()
+                honor = false
+            }) { Text("Позже") }
+        },
+    )
+}
+
+private fun ignoringBattery(ctx: android.content.Context): Boolean {
+    if (Build.VERSION.SDK_INT < 23) return true
+    val pm = ctx.getSystemService(android.os.PowerManager::class.java) ?: return true
+    return pm.isIgnoringBatteryOptimizations(ctx.packageName)
+}
+
+private fun askIgnoreBattery(activity: ComponentActivity) {
+    if (Build.VERSION.SDK_INT < 23) return
+    try {
+        activity.startActivity(
+            Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                .setData(Uri.parse("package:${activity.packageName}")),
+        )
+    } catch (_: Exception) {
+        activity.startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+    }
+}
+
+private fun honorPhone(): Boolean {
+    val m = (Build.MANUFACTURER + " " + Build.BRAND).lowercase()
+    return "honor" in m || "huawei" in m || "hihonor" in m
+}
+
+private fun openHonorLaunch(activity: ComponentActivity) {
+    val tries = listOf(
+        Intent().setClassName("com.hihonor.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
+        Intent().setClassName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
+        Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).setData(Uri.parse("package:${activity.packageName}")),
+    )
+    for (intent in tries) {
+        try {
+            activity.startActivity(intent)
+            return
+        } catch (_: Exception) { }
+    }
+}
+
 class Boot : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
-        if (i.action == Intent.ACTION_BOOT_COMPLETED) ContextCompat.startForegroundService(c, Intent(c, PipService::class.java))
+        val action = i.action ?: return
+        val btOn = action == android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED &&
+            i.getIntExtra(android.bluetooth.BluetoothAdapter.EXTRA_STATE, -1) == android.bluetooth.BluetoothAdapter.STATE_ON
+        if (action != Intent.ACTION_BOOT_COMPLETED && !btOn) return
+        val paired = !c.getSharedPreferences("pip", Context.MODE_PRIVATE).getString("mac", null).isNullOrBlank()
+        if (!paired) return
+        ContextCompat.startForegroundService(c, Intent(c, PipService::class.java))
     }
 }
 

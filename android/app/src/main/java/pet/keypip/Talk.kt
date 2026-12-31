@@ -77,7 +77,8 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
     private val pcm = ArrayList<Short>()
     private val history = ArrayList<Pair<String, String>>()
     private var tts: TextToSpeech? = null
-    private var busy = false
+    @Volatile private var gen = 0
+    @Volatile private var working = false
 
     init {
         val saved = PipStore.history(app)
@@ -85,11 +86,30 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
         for ((role, text) in saved) bubbles.add(Bubble(role == "user", text))
     }
 
+    private var vosk: Model? = null
+    private var lastTalk = 0L
+    private var idleWatch = false
+
     fun attach() {
         hub.onAudio = { pkt -> onUp(pkt) }
         hub.onTalkLine = { line -> onLine(line) }
         if (tts == null) tts = TextToSpeech(app) { status -> if (status == TextToSpeech.SUCCESS) tune(tts!!) }
         ensureModel()
+    }
+
+    fun watchIdle() {
+        if (idleWatch) return
+        idleWatch = true
+        thread {
+            while (idleWatch) {
+                try { Thread.sleep(30_000) } catch (_: InterruptedException) { break }
+                if (vosk != null && lastTalk > 0 && System.currentTimeMillis() - lastTalk > 10 * 60 * 1000L) {
+                    vosk?.close()
+                    vosk = null
+                    hub.note("talk service: vosk unloaded after idle")
+                }
+            }
+        }
     }
 
     fun detach() {
@@ -109,15 +129,32 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
     private fun onLine(line: String) {
         if (!line.contains("\"t\":\"ptt\"")) return
         val ev = Protocol.strField(line, "ev")
-        if (ev == "start") {
+        if (ev == "cancel" || ev == "start") {
+            gen++
+            working = false
+            try { tts?.stop() } catch (_: Exception) {}
             up.reset()
             pcm.clear()
-            status = "Слушаю"
-            error = ""
+            if (ev == "start") {
+                status = "Слушаю"
+                error = ""
+                lastTalk = System.currentTimeMillis()
+                val bg = (app as? PipApp)?.uiVisible != true
+                hub.note(if (bg) "talk service: ptt received in background" else "talk service: ptt received")
+            }
         } else if (ev == "stop") {
             status = "Распознаю"
             val samples = pcm.toShortArray()
-            thread { finish(samples) }
+            val mine = gen
+            thread { finish(samples, mine) }
+            thread {
+                Thread.sleep(12000)
+                if (mine == gen && working) {
+                    hub.note("разговор: таймаут")
+                    gen++
+                    miss(gen, "таймаут")
+                }
+            }
         }
     }
 
@@ -132,13 +169,22 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
         }
     }
 
-    private fun finish(samples: ShortArray) {
-        if (busy) return
-        busy = true
+    private fun finish(samples: ShortArray, mine: Int) {
+        if (mine != gen) return
+        working = true
         try {
-            if (samples.size < 1600) throw TalkFail("Слишком короткая запись. Подержите кнопку дольше.")
+            if (samples.size < 1600) {
+                hub.note("разговор: короткая запись")
+                miss(mine, "короткая запись")
+                return
+            }
             val said = recognize(samples)
-            if (said.isBlank()) throw TalkFail("Не разобрал речь. Скажите ещё раз.")
+            if (mine != gen) return
+            if (said.isBlank()) {
+                hub.note("разговор: пустое распознавание")
+                miss(mine, "пустое распознавание")
+                return
+            }
             bubbles.add(Bubble(true, said))
             status = "Думаю"
             val key = Secret.load(app)
@@ -146,28 +192,53 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
             val memoryOn = PipStore.enabled(app)
             if (brain is GigaChatBrain) brain.scene = scene() + "\n" + PipMemory.prompt(if (memoryOn) PipStore.facts(app) else emptyList(), memoryOn)
             val reply = brain.answer(history, said)
-            val spoken = PipSay.clean(reply.text).ifBlank { "Я слушаю." }
+            if (mine != gen) return
+            val shown = PipSay.shown(reply.text).ifBlank { "Я слушаю." }
+            val spoken = reply.speak.ifBlank { shown }
             if (brain is GigaChatBrain) hub.note("модель ${brain.lastModel}")
             history.add("user" to said)
-            history.add("assistant" to spoken)
+            history.add("assistant" to shown)
             val kept = PipMemory.trimHistory(history)
             history.clear()
             history.addAll(kept)
             PipStore.saveHistory(app, history)
             if (memoryOn) PipStore.saveFacts(app, PipMemory.apply(PipStore.facts(app), reply.memory))
-            bubbles.add(Bubble(false, spoken))
+            bubbles.add(Bubble(false, shown))
             while (bubbles.size > PipMemory.HISTORY) bubbles.removeAt(0)
             status = "Пип говорит"
             val voice = speak(spoken)
-            stream(voice)
+            if (mine != gen) return
+            stream(voice, mine)
+            if (mine != gen) return
             hub.send(Protocol.op("say", mapOf("mood" to reply.mood, "gest" to reply.gesture)))
             status = "Нажмите и держите, чтобы говорить"
         } catch (e: Exception) {
+            if (mine != gen) return
             val why = talkWhy(e)
             hub.note("разговор: $why")
             fail(why)
         } finally {
-            busy = false
+            if (mine == gen) working = false
+        }
+    }
+
+    private fun miss(mine: Int, why: String) {
+        if (mine != gen) return
+        working = true
+        try {
+            val line = "Не расслышал, скажи ещё раз"
+            bubbles.add(Bubble(false, line))
+            status = "Пип говорит"
+            stream(speak(line), mine)
+            if (mine == gen) hub.send(Protocol.op("say", mapOf("mood" to "sad", "gest" to "no")))
+            if (mine == gen) status = "Нажмите и держите, чтобы говорить"
+        } catch (e: Exception) {
+            if (mine == gen) {
+                hub.note("разговор: $why, ${talkWhy(e)}")
+                fail(talkWhy(e))
+            }
+        } finally {
+            if (mine == gen) working = false
         }
     }
 
@@ -185,7 +256,7 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
                 while (tts == null && wait < 30) { Thread.sleep(100); wait++ }
                 Thread.sleep(400)
                 status = "Пип говорит"
-                stream(speak("Привет! Я Пип, я живу на твоих ключах. Возьмёшь меня гулять?"))
+                stream(speak("Привет! Я Пип, я живу на твоих ключах. Возьмёшь меня гулять?"), gen)
                 hub.send(Protocol.op("say", mapOf("mood" to "happy", "gest" to "yes")))
                 status = "Нажмите и держите, чтобы говорить"
             } catch (e: Exception) {
@@ -237,20 +308,55 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
     private fun recognize(samples: ShortArray): String {
         val dir = File(app.filesDir, "vosk-model-small-ru")
         if (dir.isDirectory) {
-            val model = Model(dir.absolutePath)
+            val model = vosk ?: Model(dir.absolutePath).also {
+                vosk = it
+                hub.note("talk service: vosk loaded")
+            }
+            lastTalk = System.currentTimeMillis()
             val rec = Recognizer(model, 16000f)
             val bytes = ByteArray(samples.size * 2)
             ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(samples)
             rec.acceptWaveForm(bytes, bytes.size)
             val text = JSONObject(rec.finalResult).optString("text")
             rec.close()
-            model.close()
             if (text.isNotBlank()) return text
         }
         throw TalkFail(if (dir.isDirectory) "Не разобрал речь." else "Модель распознавания ещё не скачана.")
     }
 
+    fun speakAndPlay(kind: String) {
+        var wait = 0
+        while (tts == null && wait < 30) { Thread.sleep(100); wait++ }
+        Thread.sleep(400)
+        stream(speakAs(kind, "Привет! Я Пип, я живу на твоих ключах."), gen)
+    }
+
+    fun speakAs(kind: String, text: String): ShortArray {
+        val prefs = app.getSharedPreferences("pip", Context.MODE_PRIVATE)
+        val was = prefs.getString("pip_salute_voice", SaluteVoice.FEMALE)
+        prefs.edit().putString("pip_salute_voice", kind).apply()
+        return try {
+            speak(text)
+        } finally {
+            prefs.edit().putString("pip_salute_voice", was).apply()
+        }
+    }
+
     private fun speak(text: String): ShortArray {
+        val salute = Secret.loadSalute(app)
+        val prefs = app.getSharedPreferences("pip", Context.MODE_PRIVATE)
+        if (salute.isNotBlank()) {
+            try {
+                val voice = SaluteVoice.id(prefs.getString("pip_salute_voice", SaluteVoice.FEMALE))
+                return SaluteSpeech(salute, saluteCache(app)).synth(text, voice)
+            } catch (e: Exception) {
+                hub.note("голос: ${talkWhy(e)}, запасной голос Android")
+            }
+        } else hub.note("голос: нет ключа SaluteSpeech, запасной голос Android")
+        return speakAndroid(PipSay.shown(text))
+    }
+
+    private fun speakAndroid(text: String): ShortArray {
         val engine = tts ?: throw TalkFail("Голос Android ещё не готов.")
         engine.language = Locale("ru", "RU")
         tune(engine)
@@ -269,12 +375,13 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
         return resample(readWav(wav), 16000)
     }
 
-    private fun stream(pcm16: ShortArray) {
+    private fun stream(pcm16: ShortArray, mine: Int) {
         val enc = Adpcm()
         var seq = 0
         hub.sendAudio(audioPacket(2, seq++, 1, ByteArray(0)))
         var at = 0
         while (at < pcm16.size) {
+            if (mine != gen) return
             val n = minOf(320, pcm16.size - at) and 1.inv()
             if (n <= 0) break
             val slice = pcm16.copyOfRange(at, at + n)
@@ -282,7 +389,7 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
             at += n
             Thread.sleep(18)
         }
-        hub.sendAudio(audioPacket(2, seq, 2, ByteArray(0)))
+        if (mine == gen) hub.sendAudio(audioPacket(2, seq, 2, ByteArray(0)))
     }
 
     private fun ensureModel() {
@@ -375,15 +482,12 @@ private fun resample(src: Pair<Int, ShortArray>, want: Int): ShortArray {
 @Composable
 fun TalkScreen(hub: PipHub) {
     val ctx = LocalContext.current
-    val session = remember { TalkSession(ctx.applicationContext, hub) }
-    DisposableEffect(hub) {
-        session.attach()
-        onDispose { session.detach() }
-    }
+    val session = (ctx.applicationContext as? PipApp)?.talk ?: remember { TalkSession(ctx.applicationContext, hub) }
     var tick by remember { mutableStateOf(0) }
     DisposableEffect(session) {
-        hub.heard = { tick++ }
-        onDispose { }
+        val prev = hub.heard
+        hub.heard = { st -> tick++; prev(st) }
+        onDispose { hub.heard = prev }
     }
     Screen("Разговор") {
         if (tick >= 0) Text(session.status, color = Acc, style = MaterialTheme.typography.titleMedium)
@@ -501,8 +605,93 @@ fun TalkSettings() {
             hint = ""
         }
     }
+    SaluteSettings()
     VoiceSettings()
     MemorySettings()
+}
+
+@Composable
+fun SaluteSettings() {
+    val ctx = LocalContext.current
+    val prefs = ctx.getSharedPreferences("pip", Context.MODE_PRIVATE)
+    val hub = (ctx.applicationContext as? PipApp)?.hub
+    var key by remember { mutableStateOf("") }
+    var saved by remember { mutableStateOf(Secret.loadSalute(ctx)) }
+    var hint by remember { mutableStateOf("") }
+    var check by remember { mutableStateOf("") }
+    var voice by remember { mutableStateOf(prefs.getString("pip_salute_voice", SaluteVoice.FEMALE) ?: SaluteVoice.FEMALE) }
+    CardBox {
+        Text("Голос SaluteSpeech", style = MaterialTheme.typography.titleMedium)
+        if (saved.isNotBlank()) {
+            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(10.dp).clip(CircleShape).background(Color(0xFF3DDC84)))
+                Text("Ключ SaluteSpeech подключён", color = Ink, modifier = Modifier.padding(start = 8.dp))
+            }
+            Text(GigaKey.mask(saved), color = Dim, modifier = Modifier.padding(top = 4.dp))
+            GigaKey.clientId(saved)?.let { Text("Client ID $it", color = Dim, modifier = Modifier.padding(top = 2.dp)) }
+            val at = Secret.saluteAt(ctx)
+            if (at > 0) Text(
+                "Сохранён " + java.text.SimpleDateFormat("d MMMM yyyy, HH:mm", java.util.Locale("ru")).format(java.util.Date(at)),
+                color = Dim,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        } else {
+            Text("Ключа нет: Пип говорит запасным голосом Android", color = Dim, modifier = Modifier.padding(top = 6.dp))
+        }
+        OutlinedTextField(key, { key = it }, label = { Text("Ключ авторизации SaluteSpeech") }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true)
+        if (hint.isNotBlank()) Text(hint, color = Acc, modifier = Modifier.padding(top = 6.dp))
+        if (check.isNotBlank()) Text(check, color = Ink, modifier = Modifier.padding(top = 6.dp))
+        Spacer(Modifier.height(8.dp))
+        AccButton("Сохранить ключ SaluteSpeech") {
+            val clean = GigaKey.clean(key)
+            if (clean.isBlank() || GigaKey.clientId(clean) == null) hint = "Нужен «Ключ авторизации» из проекта SaluteSpeech API в Studio, а не Client ID."
+            else {
+                Secret.saveSalute(ctx, clean)
+                key = ""
+                hint = ""
+                check = ""
+                saved = Secret.loadSalute(ctx)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        AccButton("Проверить ключ SaluteSpeech") {
+            val current = Secret.loadSalute(ctx)
+            if (current.isBlank()) check = "Сначала сохраните ключ"
+            else {
+                check = "Проверяю…"
+                thread {
+                    val result = try { SaluteSpeech(current).check() } catch (e: Exception) { talkWhy(e) }
+                    android.os.Handler(android.os.Looper.getMainLooper()).post { check = result }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        AccButton("Удалить ключ SaluteSpeech") {
+            Secret.clearSalute(ctx)
+            saved = ""
+            check = ""
+            hint = ""
+        }
+        Text("Голос Пипа", color = Dim, modifier = Modifier.padding(top = 12.dp))
+        listOf(SaluteVoice.FEMALE, SaluteVoice.NEUTRAL, SaluteVoice.MALE).forEach { kind ->
+            AccButton(if (voice == kind) "Сейчас ${SaluteVoice.label(kind)}" else SaluteVoice.label(kind)) {
+                voice = kind
+                prefs.edit().putString("pip_salute_voice", kind).apply()
+            }
+            Spacer(Modifier.height(8.dp))
+            AccButton("Послушать: ${SaluteVoice.label(kind)}") {
+                if (hub != null) thread {
+                    val session = (ctx.applicationContext as? PipApp)?.talk ?: TalkSession(ctx.applicationContext, hub)
+                    session.attach()
+                    try {
+                        session.speakAndPlay(kind)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
 }
 
 @Composable
@@ -622,7 +811,7 @@ fun VoiceSettings() {
         }
         Spacer(Modifier.height(8.dp))
         AccButton("Послушать") {
-            if (hub != null) TalkSession(ctx.applicationContext, hub).preview()
+            if (hub != null) ((ctx.applicationContext as? PipApp)?.talk ?: TalkSession(ctx.applicationContext, hub)).preview()
         }
     }
 }

@@ -117,6 +117,9 @@ static void compose(phrase_t *p, int sound)
     case VOICE_TICK: /* not Pip: a short dry click, like a picker wheel's detent */
         add(p, (syl_t){.f0 = 2600, .f1 = 1800, .dur = .014f, .bright = 2, .open = 1, .noise = .6f, .wave = 2, .amp = .5f});
         break;
+    case VOICE_BEEP: /* listen: one short bright beep */
+        add(p, (syl_t){.f0 = 1400, .f1 = 1400, .dur = .07f, .bright = 3, .open = 1, .wave = 2, .amp = .55f});
+        break;
     case VOICE_HMPH:
         add(p, (syl_t){.f0 = base * .5f, .f1 = base * .35f, .dur = .22f, .rough = .5f, .bright = 3, .open = 1.2f, .noise = .25f, .wave = 1});
         break;
@@ -166,7 +169,7 @@ bool voice_busy(void) { return v.pending >= 0 || v.i < v.cur.n || (v.clip && v.c
 const char *voice_name(int sound)
 {
     static const char *const names[VOICE_COUNT] = {"poke", "happy", "sad", "growl", "oh", "love", "purr", "nom",
-                                                   "burp", "yawn", "dizzy", "derp", "hm", "censor", "alarm", "hmph", "tick"};
+                                                   "burp", "yawn", "dizzy", "derp", "hm", "censor", "alarm", "hmph", "tick", "beep"};
     return sound >= 0 && sound < VOICE_COUNT ? names[sound] : "";
 }
 
