@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,18 +21,27 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -68,6 +78,12 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
     private val history = ArrayList<Pair<String, String>>()
     private var tts: TextToSpeech? = null
     private var busy = false
+
+    init {
+        val saved = PipStore.history(app)
+        history.addAll(saved)
+        for ((role, text) in saved) bubbles.add(Bubble(role == "user", text))
+    }
 
     fun attach() {
         hub.onAudio = { pkt -> onUp(pkt) }
@@ -127,13 +143,20 @@ class TalkSession(private val app: Context, private val hub: PipHub) {
             status = "Думаю"
             val key = Secret.load(app)
             val brain: Brain = if (key.isBlank()) DemoBrain() else GigaChatBrain(key, prefsBase(), app.getSharedPreferences("pip", Context.MODE_PRIVATE))
-            if (brain is GigaChatBrain) brain.scene = scene()
+            val memoryOn = PipStore.enabled(app)
+            if (brain is GigaChatBrain) brain.scene = scene() + "\n" + PipMemory.prompt(if (memoryOn) PipStore.facts(app) else emptyList(), memoryOn)
             val reply = brain.answer(history, said)
             val spoken = PipSay.clean(reply.text).ifBlank { "Я слушаю." }
             if (brain is GigaChatBrain) hub.note("модель ${brain.lastModel}")
             history.add("user" to said)
             history.add("assistant" to spoken)
+            val kept = PipMemory.trimHistory(history)
+            history.clear()
+            history.addAll(kept)
+            PipStore.saveHistory(app, history)
+            if (memoryOn) PipStore.saveFacts(app, PipMemory.apply(PipStore.facts(app), reply.memory))
             bubbles.add(Bubble(false, spoken))
+            while (bubbles.size > PipMemory.HISTORY) bubbles.removeAt(0)
             status = "Пип говорит"
             val voice = speak(spoken)
             stream(voice)
@@ -479,6 +502,88 @@ fun TalkSettings() {
         }
     }
     VoiceSettings()
+    MemorySettings()
+}
+
+@Composable
+fun MemorySettings() {
+    val ctx = LocalContext.current
+    var on by remember { mutableStateOf(PipStore.enabled(ctx)) }
+    val facts = remember { mutableStateListOf<String>().also { it.addAll(PipStore.facts(ctx)) } }
+    var askFacts by remember { mutableStateOf(false) }
+    var askHistory by remember { mutableStateOf(false) }
+    CardBox {
+        Text("Память Пипа", style = MaterialTheme.typography.titleMedium)
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Память", color = Ink, modifier = Modifier.weight(1f))
+            Switch(on, {
+                on = it
+                PipStore.setEnabled(ctx, it)
+            })
+        }
+        Text(
+            if (on) "Пип помнит факты о хозяине и прошлые реплики. Факты хранятся только на телефоне."
+            else "Память выключена: новые факты не записываются, старые Пипу не читаются.",
+            color = Dim,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+        if (facts.isEmpty()) Text("Пока ничего не запомнено.", color = Dim, modifier = Modifier.padding(top = 8.dp))
+        facts.toList().forEach { fact ->
+            FactRow(fact) {
+                facts.remove(fact)
+                PipStore.saveFacts(ctx, facts)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        AccButton("Очистить память") { askFacts = true }
+        Spacer(Modifier.height(8.dp))
+        AccButton("Очистить историю") { askHistory = true }
+    }
+    if (askFacts) AlertDialog(
+        onDismissRequest = { askFacts = false },
+        title = { Text("Очистить память?") },
+        text = { Text("Пип забудет все факты о хозяине.") },
+        confirmButton = {
+            TextButton({
+                facts.clear()
+                PipStore.clearFacts(ctx)
+                askFacts = false
+            }) { Text("Очистить") }
+        },
+        dismissButton = { TextButton({ askFacts = false }) { Text("Отмена") } },
+    )
+    if (askHistory) AlertDialog(
+        onDismissRequest = { askHistory = false },
+        title = { Text("Очистить историю?") },
+        text = { Text("Прошлые реплики разговора будут стёрты.") },
+        confirmButton = {
+            TextButton({
+                PipStore.clearHistory(ctx)
+                askHistory = false
+            }) { Text("Очистить") }
+        },
+        dismissButton = { TextButton({ askHistory = false }) { Text("Отмена") } },
+    )
+}
+
+@Composable
+private fun FactRow(text: String, onDelete: () -> Unit) {
+    var dx by remember { mutableFloatStateOf(0f) }
+    Row(
+        Modifier.fillMaxWidth().padding(top = 6.dp).pointerInput(text) {
+            detectHorizontalDragGestures(
+                onDragEnd = {
+                    if (dx < -80f) onDelete()
+                    dx = 0f
+                },
+                onHorizontalDrag = { _, amount -> dx += amount },
+            )
+        },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text, color = Ink, modifier = Modifier.weight(1f))
+        IconButton(onDelete) { Icon(Icons.Filled.Close, contentDescription = "удалить факт") }
+    }
 }
 
 @Composable

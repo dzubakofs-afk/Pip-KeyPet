@@ -12,8 +12,8 @@ android {
         applicationId = "pet.keypip"
         minSdk = 26
         targetSdk = 34
-        versionCode = 28
-        versionName = "1.8.6"
+        versionCode = 29
+        versionName = "1.8.7"
     }
     signingConfigs {
         create("rel") {

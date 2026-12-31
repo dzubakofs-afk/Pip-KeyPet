@@ -28,7 +28,7 @@ object PipSay {
             "sad", "angry" -> "no"
             else -> ""
         }
-        return Reply(say, mood, gesture)
+        return Reply(say, mood, gesture, PipMemory.parse(text))
     }
 
     fun clean(text: String): String {
